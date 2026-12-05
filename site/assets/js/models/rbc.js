@@ -65,10 +65,11 @@ const shockTargetsFor = (s) => Object.entries(SHOCK_TARGETS).filter(([v, d]) => 
 
 export const controls = [
   { section: 'Модель' },
-  { id: 'version', label: 'Вид модели', type: 'segmented',
+  { id: 'version', type: 'segmented',
     options: (s) => [{ v: 'centralized', l: 'Централизованная', disabled: noPlanner(s) }, { v: 'decentralized', l: 'Децентрализованная' }] },
+  // агенты-политики: правительство включается кнопкой, центральный банк — позже
+  { id: 'agents', type: 'toggles', items: [{ id: 'gov', l: 'Правительство' }, { id: 'cb', l: 'Центральный банк', disabled: true }] },
   { id: 'trends', label: 'Тренды', type: 'checks', items: [{ id: 'trendG', l: 'Трудосберегающий ТП' }, { id: 'trendN', l: 'Рост населения' }] },
-  { id: 'govBox', label: 'Государство', type: 'checks', items: [{ id: 'gov', l: 'Есть в модели' }] },
   { id: 'method', label: 'Solver', type: 'segmented',
     options: (s) => [{ v: 'linear', l: 'Лог-линейный' }, { v: 'nonlinear', l: 'Нелинейный', disabled: !!s.gov }] },
 

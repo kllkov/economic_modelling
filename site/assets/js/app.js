@@ -205,9 +205,15 @@ function control(c) {
   const wrap = el('div', { class: 'ctl' });
   const id = `c-${c.id}`;
   if (c.type === 'segmented') {
-    wrap.append(rich(label, 'div', { class: 'lbl' }));
+    if (label) wrap.append(rich(label, 'div', { class: 'lbl' }));
     wrap.append(el('div', { class: 'seg', role: 'group' }, val(c.options, state).map((o) =>
       el('button', { type: 'button', class: state[c.id] === o.v ? 'on' : '', disabled: o.disabled || undefined, onclick: () => set(c.id, o.v) }, rich(o.l)))));
+  } else if (c.type === 'toggles') {
+    // кнопки-переключатели в стиле сегментов: каждая включает и выключает свой логический ключ состояния
+    if (label) wrap.append(rich(label, 'div', { class: 'lbl' }));
+    wrap.append(el('div', { class: 'seg', role: 'group' }, c.items.map((it) =>
+      el('button', { type: 'button', class: state[it.id] ? 'on' : '', 'aria-pressed': state[it.id] ? 'true' : 'false',
+        disabled: it.disabled || undefined, onclick: () => set(it.id, !state[it.id]) }, rich(it.l)))));
   } else if (c.type === 'checks') {
     // галочки: каждая — отдельный логический ключ состояния; minOne — последнюю отмеченную снять нельзя;
     // dropdown — список галочек в выпадающем меню
