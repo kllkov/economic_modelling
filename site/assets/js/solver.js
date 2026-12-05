@@ -81,3 +81,37 @@ export function newtonTridiagonal(residual, x0, { tol = 1e-10, maxIter = 60 } = 
   }
   return { ok: err < 1e-7, x, iter: maxIter, err };
 }
+
+// Разреженная линейная система с ленточной структурой (|i − j| ограничено): A x = b.
+// entries — тройки [строка, столбец, значение] (повторы складываются). Гаусс с частичным выбором ведущего
+// элемента внутри ленты (как в LAPACK gbsv): нижняя полоса kl, верхняя после перестановок — kl + ku.
+export function solveBanded(n, entries, b) {
+  let kl = 0, ku = 0;
+  for (const [i, j] of entries) { kl = Math.max(kl, i - j); ku = Math.max(ku, j - i); }
+  const W = 2 * kl + ku + 1, A = new Float64Array(n * W), x = Float64Array.from(b);
+  const at = (i, j) => i * W + (j - i + kl);
+  for (const [i, j, v] of entries) A[at(i, j)] += v;
+  for (let k = 0; k < n; k++) {
+    const iEnd = Math.min(n - 1, k + kl), jEnd = Math.min(n - 1, k + kl + ku);
+    let p = k;
+    for (let i = k + 1; i <= iEnd; i++) if (Math.abs(A[at(i, k)]) > Math.abs(A[at(p, k)])) p = i;
+    if (!(Math.abs(A[at(p, k)]) > 1e-300)) return null;
+    if (p !== k) {
+      for (let j = k; j <= jEnd; j++) { const t = A[at(k, j)]; A[at(k, j)] = A[at(p, j)]; A[at(p, j)] = t; }
+      const t = x[k]; x[k] = x[p]; x[p] = t;
+    }
+    const piv = A[at(k, k)];
+    for (let i = k + 1; i <= iEnd; i++) {
+      const f = A[at(i, k)] / piv;
+      if (f === 0) continue;
+      for (let j = k; j <= jEnd; j++) A[at(i, j)] -= f * A[at(k, j)];
+      x[i] -= f * x[k];
+    }
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    let s = x[i];
+    for (let j = i + 1, jEnd = Math.min(n - 1, i + kl + ku); j <= jEnd; j++) s -= A[at(i, j)] * x[j];
+    x[i] = s / A[at(i, i)];
+  }
+  return x;
+}

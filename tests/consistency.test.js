@@ -349,4 +349,95 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
   console.log(`RBC: ${n} конфигураций`);
 }
 
+// ─────────────── RBC с государством (только лог-линейный solver) ───────────────
+// 1) нелинейные уравнения динамики выполняются в стационаре; 2) лог-линейная система и функции политики — на пути откликов;
+// 3) таблица стационара.
+{
+  let n = 0;
+  const SH = { tfp: 1, k: -10, G: 1, tauK: 0.01, tauN: 0.01, beta: 0.002, n: 0.002, g: 0.002 };
+  for (const variant of ['base', 'n', 'tp', 'both']) for (const gProc of ['level', 'share']) for (const [lump, distort] of [[true, false], [true, true], [false, true]])
+    for (const utility of ['log', 'leis']) for (const shockTarget of Object.keys(SH)) for (const shockPersistence of ['temporary', 'permanent']) {
+      const hasN = variant === 'n' || variant === 'both', hasG = variant === 'tp' || variant === 'both';
+      if ((shockTarget === 'n' && !hasN) || (shockTarget === 'g' && !hasG) || (shockTarget.startsWith('tau') && !distort)) continue;
+      if (['tfp', 'k'].includes(shockTarget) && shockPersistence === 'permanent') continue;
+      const where = `RBC+гос ${variant} ${gProc} ${lump ? 'паушальные' : 'правило'}${distort ? '+подоходные' : ''} ${utility} ${shockTarget} ${shockPersistence}`;
+      const mode = hasG ? 'eff' : hasN ? 'pc' : 'agg';
+      const st = { ...rbc.defaults, utility, theta: utility === 'leis' ? 1 : rbc.defaults.theta, variant, gov: true, gProc, lump, distort,
+        shockTarget, shockSize: SH[shockTarget], shockPersistence, tHat: 3, horizon: 40, method: 'linear', version: 'decentralized' };
+      const res = rbc.solve(st);
+      assert.ok(res.ok, where + res.errors);
+      const S = res.ss0, I = res.irf, a = st.alpha;
+      const P = { '\\alpha': a, '\\beta': st.beta, '\\delta': st.delta, '\\theta': st.theta, '\\chi': st.chi, '\\rho': st.rho,
+        '\\rho_g': st.rhoG, '\\rho_k': st.rhoK, '\\rho_n': st.rhoN, '\\gamma': st.gamma, n: hasN ? st.n : 0, g: hasG ? st.g : 0 };
+      const X = (L0, lo) => (mode === 'eff' ? `\\tilde ${lo}` : mode === 'pc' ? lo : L0);
+      const Gs = mode === 'eff' ? '\\tilde G' : mode === 'pc' ? 'g' : 'G', Ds = mode === 'eff' ? '\\tilde D' : mode === 'pc' ? 'd' : 'D';
+      const Ys = X('Y', 'y'), tbar = a * S.tk + (1 - a) * S.tn;
+      // 1) стационар в нелинейных уравнениях динамики
+      {
+        const V = { ...P, '\\omega': S.omega, '\\tau^k': st.tauK, '\\tau^n': st.tauN, r_t: S.r, 'r_{t+1}': S.r, R_t: S.R, N_t: S.N, 'N_{t+1}': S.N, A_t: 1, 'A_{t+1}': 1,
+          '\\beta_t': st.beta, n_t: P.n, g_t: P.g,
+          [`${X('C', 'c')}_t`]: S.c, [`${X('C', 'c')}_{t+1}`]: S.c, [`${X('K', 'k')}_t`]: S.k, [`${X('K', 'k')}_{t+1}`]: S.k,
+          [`${Ys}_t`]: S.y, [`${X('I', 'i')}_t`]: S.i, [hasG ? '\\tilde w_t' : 'w_t']: S.w,
+          [`${Gs}_t`]: S.gS, [`${Gs}_{t+1}`]: S.gS, [`${Gs}_{t-1}`]: S.gS, [`${Gs}^*`]: S.gS,
+          [`${Ds}_t`]: (S.DY ?? 0) * S.y, [`${Ds}_{t+1}`]: (S.DY ?? 0) * S.y, [`${Ds}^*`]: (S.DY ?? 0) * S.y, [`${Ys}^*`]: S.y };
+        for (const x of ['k', 'n']) for (const sh of ['t', '{t+1}', '{t-1}']) V[`\\tau^${x}_${sh}`] = x === 'k' ? S.tk : S.tn;
+        for (const r of rbc.formulas(st).system) {
+          check(r.tex, V, { abs: 1e-9, rel: 1e-9 }, `${where}, стационар в «${r.label}»`);
+          check(r.num, V, { abs: 2e-4, rel: 2e-4 }, `${where}, стационар в «${r.label}» (числа)`);
+        }
+      }
+      // 2) лог-линейная система и функции политики на пути откликов
+      {
+        const h = (L0, lo) => (mode === 'eff' ? `\\hat{\\tilde ${lo}}` : mode === 'pc' ? `\\hat ${lo}` : `\\hat ${L0}`);
+        const Y = (L0, lo) => (mode === 'eff' ? `\\tilde ${lo}^*` : mode === 'pc' ? `${lo}^*` : `${L0}^*`);
+        const GH = mode === 'eff' ? '\\hat{\\tilde G}' : mode === 'pc' ? '\\hat g' : '\\hat G';
+        const BB = rbc.systemBlocks(st), pol = rbc.govPolicy(st);
+        const perm = shockPersistence === 'permanent', isPar = !['tfp', 'k', 'G', 'tauK', 'tauN'].includes(shockTarget);
+        const tau = (v, i) => (I[v]?.length ? I[v][i] / 100 : 0), dh = (i) => (I.d?.length ? I.d[i] / 100 : 0);
+        for (const i of [3, 4, 10, 25]) {
+          const V = { ...P, 'r^*': S.r, 'R^*': S.R, 'N^*': S.N, '\\tau^k': S.tk, '\\tau^n': S.tn, '\\omega': S.omega, '\\bar\\tau': tbar,
+            'D^*': (S.DY ?? 0) * S.y, 'Y^*': S.y, [`${Gs}^*`]: S.gS,
+            '\\Delta r_t': I.r[i] / 100, '\\Delta r_{t+1}': I.r[i + 1] / 100, '\\Delta R_t': (I.R.length ? I.R[i] : I.r[i]) / 100,
+            '\\Delta R_{t+1}': (I.R.length ? I.R[i + 1] : I.r[i + 1]) / 100,
+            '\\Delta\\tau^k_t': tau('tk', i), '\\Delta\\tau^k_{t-1}': tau('tk', i - 1), '\\Delta\\tau^n_t': tau('tn', i), '\\Delta\\tau^n_{t-1}': tau('tn', i - 1),
+            '\\hat d_t': dh(i), '\\hat d_{t+1}': dh(i + 1), [`${GH}_t`]: I.gS[i] / 100, [`${GH}_{t-1}`]: I.gS[i - 1] / 100,
+            '\\hat N_t': I.N[i] / 100, '\\hat A_t': I.A[i] / 100, '\\hat A_{t+1}': I.A[i + 1] / 100,
+            [`${h('C', 'c')}_t`]: I.c[i] / 100, [`${h('C', 'c')}_{t+1}`]: I.c[i + 1] / 100, [`${h('K', 'k')}_t`]: I.k[i] / 100, [`${h('K', 'k')}_{t+1}`]: I.k[i + 1] / 100,
+            [`${h('Y', 'y')}_t`]: I.y[i] / 100, [`${h('I', 'i')}_t`]: I.i[i] / 100, [`${hasG ? '\\hat{\\tilde w}' : '\\hat w'}_t`]: I.w[i] / 100,
+            [Y('Y', 'y')]: S.y, [Y('C', 'c')]: S.c, [Y('I', 'i')]: S.i };
+          if (isPar) { const p = res.levels.par[i], p0 = st[shockTarget]; V[{ beta: '\\hat\\beta_t', n: '\\hat n_t', g: '\\hat g_t' }[shockTarget]] = shockTarget === 'beta' ? Math.log(p / p0) : Math.log((1 + p) / (1 + p0)); }
+          if (perm && shockTarget === 'G') V[gProc === 'share' ? '\\hat\\omega_t' : `\\hat{${Gs}}^*_t`] = i >= 3 ? Math.log(1 + SH.G / 100) : 0;
+          if (perm && shockTarget.startsWith('tau')) V[`\\Delta\\tau^{${shockTarget === 'tauK' ? 'k' : 'n'}*}_t`] = i >= 3 ? SH[shockTarget] : 0;
+          const key = { C: 'C', K: 'K', N: 'N', G: 'G', '\\tau^k': 'tk', '\\tau^n': 'tn', d: 'd' };
+          for (const X2 of Object.keys(key)) for (const s2 of pol.states) V[`\\eta_{${X2}${s2}}`] = pol.coef[s2][key[X2]];
+          const [sys, polB] = BB;
+          // в момент шока процесс получает импульс ε, который в уравнениях не выписан (как у технологии)
+          const impulse = i === 3 && !perm && { G: 'Госрасходы', tauK: 'Налог на капитал', tauN: 'Налог на труд' }[shockTarget];
+          for (const r of sys.groups[0].rows) {
+            if (r.def || r.label === impulse) continue;
+            check(r.tex, V, { abs: 1e-10, rel: 1e-10 }, `${where}, лог-лин. «${r.label}», t=${i}`, true);
+            check(r.num, V, { abs: 2e-4, rel: 2e-4, floor: 1e-1 }, `${where}, лог-лин. «${r.label}» (числа), t=${i}`, true);
+          }
+          // функции политики — только без сдвигов параметров и целей (состояние полностью описывает экономику)
+          if (!isPar && !perm && i > 3) for (const r of polB.groups[0].rows) {
+            check(r.tex, V, { abs: 1e-9, rel: 1e-9 }, `${where}, функции политики «${r.label}», t=${i}`, true);
+            check(r.num, V, { abs: 2e-4, rel: 2e-4, floor: 1e-1 }, `${where}, функции политики «${r.label}» (числа), t=${i}`, true);
+          }
+        }
+      }
+      // 3) таблица стационара
+      {
+        const Y = (L0, lo) => (mode === 'eff' ? `\\tilde ${lo}^*` : mode === 'pc' ? `${lo}^*` : `${L0}^*`);
+        const VS = { ...P, 'A^*': 1, 'r^*': S.r, 'R^*': S.R, 'N^*': S.N, '\\tau^k': S.tk, '\\tau^n': S.tn, '\\omega': S.omega, 'D^*': (S.DY ?? 0) * S.y, 'Y^*': S.y,
+          [`${Gs}^*`]: S.gS, [Y('K', 'k')]: S.k, [Y('Y', 'y')]: S.y, [Y('C', 'c')]: S.c, [Y('I', 'i')]: S.i, [hasG ? '\\tilde w^*' : 'w^*']: S.w };
+        for (const r of rbc.steadyTable(st, res)) {
+          if (r.tex) check(`${r.sym}=${r.tex}`, VS, { abs: 1e-10, rel: 1e-10 }, `${where}, таблица стационара (${r.name})`);
+          check(`${r.sym}=${r.value}`, VS, { abs: 1e-12, rel: 1e-12 }, `${where}, таблица стационара: значение (${r.name})`);
+        }
+      }
+      n++;
+    }
+  console.log(`RBC с государством: ${n} конфигураций`);
+}
+
 console.log(`Проверено равенств: ${checked}. Формулы на сайте совпадают с решателями.`);

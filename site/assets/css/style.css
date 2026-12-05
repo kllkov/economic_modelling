@@ -451,3 +451,15 @@ input.range::-moz-range-thumb {
   .brand-mark { display: none; }
   .nav a { padding: 7px 9px; font-size: 13.5px; }
 }
+
+/* галочки в панели настроек (тренды, государство, бюджет правительства) */
+.chk-row { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.chk { display: inline-flex !important; align-items: center; gap: 8px; margin: 0 !important; font-size: 13.5px !important; font-weight: 600 !important; color: var(--ink) !important; cursor: pointer; }
+.chk input { width: 16px; height: 16px; margin: 0; accent-color: var(--lilac-600); cursor: pointer; }
+.chk input:disabled { cursor: not-allowed; }
+.chk:has(input:disabled) { cursor: not-allowed; }
+.dd-checks { padding: 8px 10px; }
+.dd-checks .chk { display: flex !important; padding: 6px 2px; }
+
+/* длинные формулы (RBC с государством: бюджеты, функции политики) — горизонтальная прокрутка внутри карточки */
+.eq .katex-display, .agent .katex-display { overflow-x: auto; overflow-y: hidden; padding-bottom: 2px; }

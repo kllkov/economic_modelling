@@ -107,6 +107,7 @@ async function route() {
   const state = { ...mod.defaults };
   for (const [k, v] of Object.entries(params)) {
     if (!(k in state)) continue;
+    if (typeof mod.defaults[k] === 'boolean') { state[k] = v === 'true'; continue; }
     if (typeof mod.defaults[k] !== 'number') { state[k] = v; continue; }
     const x = Number(v);
     if (Number.isFinite(x)) state[k] = clamp(mod.controls.find((c) => c.id === k), x);
@@ -206,7 +207,28 @@ function control(c) {
   if (c.type === 'segmented') {
     wrap.append(rich(label, 'div', { class: 'lbl' }));
     wrap.append(el('div', { class: 'seg', role: 'group' }, val(c.options, state).map((o) =>
-      el('button', { type: 'button', class: state[c.id] === o.v ? 'on' : '', onclick: () => set(c.id, o.v) }, rich(o.l)))));
+      el('button', { type: 'button', class: state[c.id] === o.v ? 'on' : '', disabled: o.disabled || undefined, onclick: () => set(c.id, o.v) }, rich(o.l)))));
+  } else if (c.type === 'checks') {
+    // галочки: каждая — отдельный логический ключ состояния; minOne — последнюю отмеченную снять нельзя;
+    // dropdown — список галочек в выпадающем меню
+    wrap.append(rich(label, 'div', { class: 'lbl' }));
+    const on = c.items.filter((it) => state[it.id]);
+    const box = (it) => el('label', { class: 'chk' },
+      el('input', { type: 'checkbox', checked: state[it.id] || undefined,
+        disabled: (c.minOne && on.length === 1 && state[it.id]) || undefined,
+        onclick: (e) => e.stopPropagation(), onchange: (e) => set(it.id, e.target.checked) }),
+      rich(it.l, 'span'));
+    if (c.dropdown) {
+      const menu = el('div', { class: 'dd-menu dd-checks' }, c.items.map(box));
+      menu.addEventListener('click', (e) => e.stopPropagation());
+      const dd = el('div', { class: 'dd' },
+        el('button', { type: 'button', class: 'dd-btn', id,
+          onclick: (e) => { e.stopPropagation(); const open = dd.classList.contains('open'); closeDropdowns(); if (!open) dd.classList.add('open'); } },
+          rich(on.map((it) => it.l).join(' + ') || '—'), el('span', { class: 'dd-chev', 'aria-hidden': 'true' }, '▾')),
+        menu);
+      if (c.id && current.openDD === c.id) dd.classList.add('open');
+      wrap.append(dd);
+    } else wrap.append(el('div', { class: 'chk-row' }, c.items.map(box)));
   } else if (c.type === 'select' && c.rich) {
     // выпадающий список с формулами в пунктах (нативный select их не рендерит)
     wrap.append(rich(label, 'div', { class: 'lbl' }));
@@ -296,6 +318,9 @@ document.addEventListener('click', closeDropdowns);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDropdowns(); });
 
 function set(key, v) {
+  // меню с галочками остаётся открытым после щелчка (панель перерисовывается)
+  const dd = document.querySelector('.dd.open .dd-btn');
+  current.openDD = dd && dd.id ? dd.id.replace(/^c-/, '') : null;
   current.state[key] = v;
   current.mod.normalize(current.state, key);
   renderPanel();
@@ -463,7 +488,7 @@ function run() {
   const pairs = (ys) => res.t.map((t, i) => [t, ys[i]]);
   for (const sp of specs) {
     const titleOf = (u) => (u !== 'agg' && sp.wTitle) || sp.title;
-    const symOf = (u) => (u === 'eff' ? sp.sym.replace(/^([a-z])/, '\\tilde $1') : u === 'agg' ? sp.aggSym : sp.sym);
+    const symOf = (u) => (u === 'eff' ? sp.effSym || sp.sym.replace(/^([a-z])/, '\\tilde $1') : u === 'agg' ? sp.aggSym : sp.sym);
     if (shownIn(view.irfUnits, sp) && !sp.noIrf) {
       const uI = unitFor(view.irfUnits, sp);
       const irfY = seriesOf(res, sp, uI).irf;

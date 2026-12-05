@@ -208,4 +208,82 @@ for (const [variant, tg] of [['n', 'n'], ['tp', 'g'], ['both', 'n'], ['both', 'g
   const e = run({ ...base, shockTarget: tg, shockSize: d, shockPersistence: 'permanent', tHat: 5 });
   assert.ok(Math.abs(e.irf[tg === 'g' ? 'E' : 'L'][5]) < 1e-9 && e.irf[tg === 'g' ? 'E' : 'L'].at(-1) > 0, 'уровень тренда расходится только после t̂');
 }
+// 12. Государство (лог-линейный solver)
+{
+  const { govSteady, govLinPath } = await import('../site/assets/js/models/rbc_gov.js');
+  // а) без государства — прежний путь кода; с государством и почти нулевыми расходами (ω → 0) отклики совпадают со старым решением
+  let worst = 0;
+  for (const tg of ['tfp', 'k', 'beta', 'theta', 'delta', 'n', 'g', 'E', 'L']) for (const variant of ['base', 'both']) for (const per of ['permanent', 'temporary']) {
+    if ((tg === 'n' || tg === 'g' || tg === 'E' || tg === 'L') && variant === 'base') continue;
+    const sz = { tfp: 1, k: -10, beta: 0.002, theta: 0.4, delta: 0.005, n: 0.002, g: 0.002, E: 10, L: 10 }[tg];
+    const o = { shockTarget: tg, shockSize: sz, variant, shockPersistence: per, tHat: 3, horizon: 60 };
+    const A = run(o), B = run({ ...o, gov: true, gProc: 'share', omega: 1e-9 });
+    for (const v of ['c', 'k', 'y', 'i', 'N', 'r', 'E', 'L']) for (let j = 0; j <= 60; j++) worst = Math.max(worst, Math.abs(A.irf[v][j] - B.irf[v][j]));
+  }
+  assert.ok(worst < 1e-6, `с государством при ω → 0 отклики как без него: ${worst}`);
+
+  // б) числа лекции «Правительство в модели RBC»: α = 1/3, β = 0.99, δ = 0.025, θ = 4, χ = 1, G*/Y* = 0.1424 («G* fixed»)
+  const G = { gov: true, gProc: 'level', horizon: 60 };
+  const g1 = run({ ...G, shockTarget: 'G', shockSize: 1, shockPersistence: 'temporary' });
+  near(g1.irf.y[0], 0.0437, 6e-4, 'выпуск на старте при росте G на 1%');
+  near(g1.irf.c[0], -0.09, 5e-3, 'потребление'); near(g1.irf.i[0], -0.19, 6e-3, 'инвестиции'); near(g1.irf.N[0], 0.07, 5e-3, 'часы');
+  near(steady({ ...defaults, ...G }).omega, 0.1424, 5e-5, 'G*/Y* по умолчанию');
+  // мультипликаторы (импульсный, интегральный с дисконтом β^j) при разной персистентности
+  const mult = (o) => {
+    const s = { ...defaults, ...G, ...o }, b = { beta: s.beta, theta: s.theta, chi: s.chi, delta: s.delta, n: 0, g: 0, gm: 1, tk: s.distort ? s.tauK : 0, tn: s.distort ? s.tauN : 0 };
+    const ss = govSteady(s, b, b), z = { A: 0, th: 0, dchi: 0, dd: 0, bh: 0, gh: 0, gs: 0, tks: 0, tns: 0, ek: 0, en: 0 };
+    const X = govLinPath(s, ss, b, 1500, { k: 0, d: 0, g: 0, tk: 0, tn: 0 }, (q) => ({ ...z, eg: q === 0 ? 0.01 : 0 }));
+    let ny = 0, ng = 0;
+    for (let q = 0; q <= 1500; q++) { const f = Math.pow(1 + ss.R, -q); ny += f * X.y[q] * ss.y; ng += f * X.g[q] * ss.gS; }
+    return [X.y[0] * ss.y / (X.g[0] * ss.gS), ny / ng];
+  };
+  for (const [rhoG, imp, int] of [[0.7, 0.09, -0.21], [0.95, 0.31, 0.19], [0.99, 0.49, 0.53]]) {
+    const [m1, m2] = mult({ rhoG });
+    near(m1, imp, 0.01, `импульсный мультипликатор при ρ_g = ${rhoG}`); near(m2, int, 0.01, `интегральный при ρ_g = ${rhoG}`);
+  }
+  // подоходные налоги при паушальных: шок налога на 1 п. п.
+  const tk = run({ ...G, distort: true, shockTarget: 'tauK', shockSize: 0.01, shockPersistence: 'temporary' });
+  near(tk.irf.i[0], -1.1, 0.03, 'инвестиции при шоке налога на капитал'); near(tk.irf.c[0], 0.2, 0.02, 'потребление');
+  const tn = run({ ...G, distort: true, shockTarget: 'tauN', shockSize: 0.01, shockPersistence: 'temporary' });
+  near(tn.irf.N[0], -0.8, 0.03, 'часы при шоке налога на труд'); near(tn.irf.y[0], -0.5, 0.05, 'выпуск'); near(tn.irf.i[0], -2.1, 0.03, 'инвестиции');
+  // без паушальных налогов: D*/Y* = 2.4, γ = 0.025, ρ_k = ρ_n = 0.9 ⇒ ω = 0.1424
+  const NL = { ...G, lump: false, distort: true, horizon: 200 };
+  near(steady({ ...defaults, ...NL }).omega, 0.1424, 5e-5, 'ω из бюджета при D*/Y* = 2.4');
+  const ng = run({ ...NL, shockTarget: 'G', shockSize: 1, shockPersistence: 'temporary' });
+  const dmax = Math.max(...ng.irf.d);
+  near(dmax / 2.4, 0.9, 0.01, 'максимум долга, % от D*'); assert.equal(ng.irf.d.indexOf(dmax), 38, 'максимум долга — на 38-й квартал');
+  near(Math.max(...ng.irf.tn), 0.055, 0.001, 'рост налогов, п. п.');
+  assert.ok(ng.irf.y[11] > 0 && ng.irf.y[12] < 0, 'выпуск ниже базового с 12-го квартала');
+  const [m1, m2] = mult({ lump: false, distort: true });
+  near(m1, 0.29, 0.01, 'импульсный мультипликатор без паушальных налогов'); near(m2, -1.26, 0.01, 'интегральный без паушальных налогов');
+  near(Math.min(...run({ ...NL, shockTarget: 'tauK', shockSize: 0.01, shockPersistence: 'temporary' }).irf.d) / 2.4, -1.4, 0.03, 'долг при шоке налога на капитал');
+  near(Math.min(...run({ ...NL, shockTarget: 'tauN', shockSize: 0.01, shockPersistence: 'temporary' }).irf.d) / 2.4, -2.1, 0.04, 'долг при шоке налога на труд');
+
+  // в) перманентный шок: путь сходится к новому стационару
+  for (const o of [{ shockTarget: 'G', shockSize: 5 }, { distort: true, shockTarget: 'tauK', shockSize: 0.02 }, { gProc: 'share', shockTarget: 'G', shockSize: 5 }]) {
+    const r = run({ ...G, ...o, shockPersistence: 'permanent', horizon: 200, tHat: 0 });
+    for (const v of ['k', 'c', 'y', 'N']) near(r.irf[v].at(-1) / 100, Math.log(r.ssF[v] / r.ss0[v]), 2e-3 + 0.03 * Math.abs(Math.log(r.ssF[v] / r.ss0[v])), `сходимость ${JSON.stringify(o)} ${v}`);
+  }
+  // без паушальных налогов долг подстраивается медленно: сходимость к новому стационару — на длинном горизонте
+  {
+    const s = { ...defaults, gov: true, lump: false, distort: true }, b = { beta: s.beta, theta: s.theta, chi: s.chi, delta: s.delta, n: 0, g: 0, gm: 1, tk: s.tauK, tn: s.tauN };
+    const ss = govSteady(s, b, b), ssF = govSteady(s, { ...b, gm: 1.02 }, b);
+    const X = govLinPath(s, ss, b, 2000, { k: 0, d: 0, g: 0, tk: 0, tn: 0 }, () => ({ A: 0, th: 0, dchi: 0, dd: 0, bh: 0, gh: 0, gs: Math.log(1.02), tks: 0, tns: 0, eg: 0, ek: 0, en: 0 }));
+    near(X.kq[1500], Math.log(ssF.k / ss.k), 0.05 * Math.abs(Math.log(ssF.k / ss.k)), 'без паушальных: капитал → новый стационар');
+    near(X.dq[1500], ssF.DY - ss.DY, 0.1 * (ssF.DY - ss.DY), 'без паушальных: долг → новый стационар');
+  }
+
+  // г) ограничения и настройки
+  const bad = solve({ ...defaults, gov: true, lump: false, distort: true, gamma: 0.005 });
+  assert.ok(!bad.ok && bad.errors.some((e) => e.includes('\\gamma')), 'правило с малым γ не стабилизирует долг');
+  const s1 = { ...defaults, gov: true, lump: false, distort: false }; normalize(s1, 'distort');
+  assert.ok(s1.lump && !s1.distort, 'хотя бы один источник доходов');
+  const s2 = { ...defaults, gov: true, method: 'nonlinear', version: 'centralized', distort: true }; normalize(s2);
+  assert.ok(s2.method === 'linear' && s2.version === 'decentralized', 'с государством — лог-линейный solver; при подоходных налогах — без планировщика');
+  const s3 = { ...defaults, trendG: true }; normalize(s3, 'trendG'); assert.equal(s3.variant, 'tp');
+  const s4 = { ...defaults, trendG: true, trendN: true }; normalize(s4, 'trendN'); assert.equal(s4.variant, 'both');
+  const s5 = { ...defaults, variant: 'n' }; normalize(s5); assert.ok(s5.trendN && !s5.trendG, 'галочки из варианта');
+  const s6 = { ...defaults, shockTarget: 'G' }; normalize(s6); assert.equal(s6.shockTarget, 'tfp', 'без государства шока госрасходов нет');
+}
+
 console.log('Модель RBC: все проверки пройдены');
