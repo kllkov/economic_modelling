@@ -649,9 +649,8 @@ export function formulas(s) {
   // бюджет домохозяйства: с государством — облигации, подоходные и паушальный налоги
   const dl = ps('delta', '\\delta').trim();
   const hhBC = !gov ? `${C}_t+${lhsK}=${W}_tN_t+(1+r_t)${K}_t+${Pi}_t`
-    // длинный бюджет — в две строки
-    : `\\begin{aligned}[t]${C}_t+${lhsK}+${G}${Bs}_{t+1}&=${dis ? `(1-\\tau^n_t)${W}_tN_t+\\big[(1-\\tau^k_t)(r_t+${dl})+1-${dl}\\big]${K}_t` : `${W}_tN_t+(1+r_t)${K}_t`}\\\\`
-      + `&\\quad+(1+R_t)${Bs}_t+${Pi}_t${s.lump ? `-${Ts}_t` : ''}\\end{aligned}`;
+    : `${C}_t+${lhsK}+${G}${Bs}_{t+1}=${dis ? `(1-\\tau^n_t)${W}_tN_t+\\big[(1-\\tau^k_t)(r_t+${dl})+1-${dl}\\big]${K}_t` : `${W}_tN_t+(1+r_t)${K}_t`}`
+      + `+(1+R_t)${Bs}_t+${Pi}_t${s.lump ? `-${Ts}_t` : ''}`;
   fs.dec.push({ agent: 'Домохозяйства', system: true, items: [maxH, `\\text{s.t.}\\quad ${hhBC}`, bounds, tvc] });
   const lab = `${hasG ? 'E_t' : ''}${hasN ? 'L_t' : ''}N_t`;
   const labPow = hasN || hasG ? `(${lab})^{1-\\alpha}` : 'N_t^{1-\\alpha}';
