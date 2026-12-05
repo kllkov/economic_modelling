@@ -69,7 +69,7 @@ export const controls = [
     options: (s) => [{ v: 'centralized', l: 'Централизованная', disabled: noPlanner(s) }, { v: 'decentralized', l: 'Децентрализованная' }] },
   // агенты-политики: правительство включается кнопкой, центральный банк — позже
   { id: 'agents', type: 'toggles', items: [{ id: 'gov', l: 'Правительство' }, { id: 'cb', l: 'Центральный банк', disabled: true }] },
-  { id: 'trends', label: 'Тренды', type: 'checks', items: [{ id: 'trendG', l: 'Трудосберегающий ТП' }, { id: 'trendN', l: 'Рост населения' }] },
+  { id: 'trends', label: 'Тренды', type: 'checks', dropdown: true, emptyLabel: 'Нет', items: [{ id: 'trendG', l: 'Трудосберегающий ТП' }, { id: 'trendN', l: 'Рост населения' }] },
   { id: 'method', label: 'Solver', type: 'segmented',
     options: (s) => [{ v: 'linear', l: 'Лог-линейный' }, { v: 'nonlinear', l: 'Нелинейный', disabled: !!s.gov }] },
 
@@ -79,7 +79,7 @@ export const controls = [
   { id: 'production', label: 'Производственная функция', type: 'select',
     options: [{ v: 'cd', l: 'Кобб-Дуглас' }] },
   { id: 'gProc', label: 'Процесс для госрасходов', type: 'select', rich: true, show: (s) => s.gov,
-    options: [{ v: 'level', l: '$G^*$ fixed' }, { v: 'share', l: '$G/Y$ fixed' }] },
+    options: [{ v: 'level', l: '$G^*$' }, { v: 'share', l: '$\\omega^*=G/Y$' }] },
   { id: 'budget', label: 'Бюджетное ограничение правительства', type: 'checks', dropdown: true, minOne: true, show: (s) => s.gov,
     items: [{ id: 'lump', l: 'Паушальные налоги' }, { id: 'distort', l: 'Подоходные налоги на труд и капитал' }] },
 
@@ -937,15 +937,20 @@ function govRows(s, rows, { G, dep, kap, wS, yS, cS }) {
   const tw = dis ? '(1-\\tau^n)' : '';
   set('r', { tex: dis ? `\\dfrac{${one}/\\beta-1+\\delta}{1-\\tau^k}-\\delta` : `\\dfrac{${one}}{\\beta}-1` });
   set('cN', { tex: share ? `(1-\\omega)\\left(${kap}\\right)^{\\alpha}-${dep}${kap}` : `\\left(${kap}\\right)^{\\alpha}-${dep}${kap}-\\dfrac{${Gs}^*}{N^*}` });
-  set('N', { tex: !share ? null : isLeis(s) ? `\\dfrac{${tw}${wS}}{${tw}${wS}+\\theta ${cS}/N^*}` : `\\left(\\dfrac{${tw}${wS}}{\\theta ${cS}/N^*}\\right)^{\\frac{1}{1+\\chi}}` });
+  // при заданном уровне G* часы — корень уравнения «труд — досуг» в стационаре (с логарифмом досуга — явно)
+  const cN0 = `\\left(${kap}\\right)^{\\alpha}-${dep}${kap}`;
+  if (share) set('N', { tex: isLeis(s) ? `\\dfrac{${tw}${wS}}{${tw}${wS}+\\theta ${cS}/N^*}` : `\\left(\\dfrac{${tw}${wS}}{\\theta ${cS}/N^*}\\right)^{\\frac{1}{1+\\chi}}` });
+  else set('N', isLeis(s) ? { tex: `\\dfrac{${tw}${wS}+\\theta ${Gs}^*}{${tw}${wS}+\\theta\\left(${cN0}\\right)}` }
+    : { eq: true, tex: `\\theta (N^*)^{\\chi}\\left[\\left(${cN0}\\right)N^*-${Gs}^*\\right]=${tw}${wS}` });
   const at = rows.findIndex((r) => r.key === 'r');
   rows.splice(at, 0, { sym: 'R^*', name: 'ставка по долгу', key: 'R', pct: true, tex: `\\dfrac{${one}}{\\beta}-1` });
-  rows.push({ sym: `${Gs}^*`, name: 'госрасходы', key: 'gS', tex: share ? `\\omega ${yS}` : null });
+  rows.push({ sym: `${Gs}^*`, name: 'госрасходы', key: 'gS', tex: share ? `\\omega ${yS}` : `${Gs}^*` });
   rows.push({ sym: '\\omega', name: 'доля госрасходов в выпуске', key: 'omega',
-    tex: s.lump ? (share ? null : `\\dfrac{${Gs}^*}{${yS}}`)
+    tex: s.lump ? (share ? '\\omega' : `\\dfrac{${Gs}^*}{${yS}}`)
       : `\\alpha\\tau^k+(1-\\alpha)\\tau^n-${G ? `${G}` : ''}\\left(\\dfrac{1}{\\beta}-1\\right)\\dfrac{D^*}{Y^*}` });
-  if (dis) rows.push({ sym: '\\tau^k', name: 'налог на капитал', key: 'tk', pct: true }, { sym: '\\tau^n', name: 'налог на труд', key: 'tn', pct: true });
-  if (!s.lump) rows.push({ sym: '\\dfrac{D^*}{Y^*}', name: 'долг к ВВП', key: 'DY' });
+  // заданные величины: справа — та же величина
+  if (dis) rows.push({ sym: '\\tau^k', name: 'налог на капитал', key: 'tk', pct: true, tex: '\\tau^k' }, { sym: '\\tau^n', name: 'налог на труд', key: 'tn', pct: true, tex: '\\tau^n' });
+  if (!s.lump) rows.push({ sym: '\\dfrac{D^*}{Y^*}', name: 'долг к ВВП', key: 'DY', tex: '\\dfrac{D^*}{Y^*}' });
 }
 
 // ───────────────────────────── Сходимость и ТСР ─────────────────────────────

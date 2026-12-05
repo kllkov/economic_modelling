@@ -230,7 +230,7 @@ function control(c) {
       const dd = el('div', { class: 'dd' },
         el('button', { type: 'button', class: 'dd-btn', id,
           onclick: (e) => { e.stopPropagation(); const open = dd.classList.contains('open'); closeDropdowns(); if (!open) dd.classList.add('open'); } },
-          rich(on.map((it) => it.l).join(' + ') || '—'), el('span', { class: 'dd-chev', 'aria-hidden': 'true' }, '▾')),
+          rich(on.map((it) => it.l).join(' + ') || c.emptyLabel || '—'), el('span', { class: 'dd-chev', 'aria-hidden': 'true' }, '▾')),
         menu);
       if (c.id && current.openDD === c.id) dd.classList.add('open');
       wrap.append(dd);

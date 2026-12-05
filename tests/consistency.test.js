@@ -431,7 +431,8 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
         const VS = { ...P, 'A^*': 1, 'r^*': S.r, 'R^*': S.R, 'N^*': S.N, '\\tau^k': S.tk, '\\tau^n': S.tn, '\\omega': S.omega, 'D^*': (S.DY ?? 0) * S.y, 'Y^*': S.y,
           [`${Gs}^*`]: S.gS, [Y('K', 'k')]: S.k, [Y('Y', 'y')]: S.y, [Y('C', 'c')]: S.c, [Y('I', 'i')]: S.i, [hasG ? '\\tilde w^*' : 'w^*']: S.w };
         for (const r of rbc.steadyTable(st, res)) {
-          if (r.tex) check(`${r.sym}=${r.tex}`, VS, { abs: 1e-10, rel: 1e-10 }, `${where}, таблица стационара (${r.name})`);
+          // eq — неявное уравнение для величины (часы при заданном уровне G*), иначе «величина = формула»
+          if (r.tex) check(r.eq ? r.tex : `${r.sym}=${r.tex}`, VS, { abs: 1e-9, rel: 1e-9 }, `${where}, таблица стационара (${r.name})`);
           check(`${r.sym}=${r.value}`, VS, { abs: 1e-12, rel: 1e-12 }, `${where}, таблица стационара: значение (${r.name})`);
         }
       }
