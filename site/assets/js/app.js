@@ -1,7 +1,6 @@
 import { MODELS, GLYPHS } from './models/registry.js';
 import { drawChart, drawDiagram, COLORS } from './charts.js';
 import { tex, texInline, rich } from './tex.js';
-import { xlsxBlob } from './xlsx.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -470,8 +469,7 @@ function run() {
     return el('div', { class: 'seg' }, btn('agg', 'в уровнях'), btn('worker', 'на работника'), effPossible ? btn('eff', 'на эфф. работника') : null);
   };
   if (!effPossible) for (const key of ['irfUnits', 'levelUnits']) if (view[key] === 'eff') view[key] = 'worker';
-  out.append(block(num++, 'Импульсные отклики (IRF)',
-    el('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => downloadXLSX(res, specs) }, 'Скачать XLSX'),
+  out.append(block(num++, 'Импульсные отклики (IRF)', null,
     aggPossible ? el('div', { class: 'toggles' }, unitSeg('irfUnits')) : null,
     legendItems(false),
     flat ? rich(F.flatNote || 'Шок не выводит экономику из стационара: при текущих параметрах он не меняет ни стационарное состояние, ни условия оптимальности на траектории. Например, $\\sigma$ влияет на стационар только при $g > 0$.', 'div', { class: 'callout warn', style: 'margin:0 0 12px' }) : null,
@@ -536,21 +534,6 @@ function seriesOf(res, sp, u) {
   // отклик: в % от базового пути; у моделей с лог-отклонениями (RBC) — 100·ln(X/X_base)
   const irf = u === 'worker' ? res.irf[sp.id] : level.map((v, i) => (res.logIrf ? 100 * Math.log(v / base[i]) : 100 * (v / base[i] - 1)));
   return { irf, level, base };
-}
-
-// Excel-файл: по листу на каждый режим единиц (в уровнях, на работника, на эфф. работника)
-function downloadXLSX(res, specs) {
-  const modes = [['agg', 'В уровнях', specs.some((s) => s.aggSym)], ['worker', 'На работника', true], ['eff', 'На эфф. работника', specs.some((s) => s.effAvailable)]];
-  const sheets = modes.filter(([, , on]) => on).map(([mode, name]) => {
-    const cols = specs.filter((sp) => shownIn(mode, sp)).map((sp) => ({ id: sp.id, noIrf: sp.noIrf, ...seriesOf(res, sp, unitFor(mode, sp)) }));
-    return {
-      name,
-      rows: [['t', ...cols.flatMap((c) => [...(c.noIrf ? [] : [`irf_${c.id}`]), `level_${c.id}`, `base_${c.id}`])],
-        ...res.t.map((t, i) => [t, ...cols.flatMap((c) => [...(c.noIrf ? [] : [c.irf[i]]), c.level[i], c.base[i]])])],
-    };
-  });
-  const a = el('a', { href: URL.createObjectURL(xlsxBlob(sheets)), download: `${current.model.id}-simulation.xlsx` });
-  document.body.append(a); a.click(); a.remove();
 }
 
 renderTiles();

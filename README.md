@@ -16,7 +16,7 @@ site/                      — то, что публикуется на GitHub P
   assets/js/app.js         — интерфейс: плитки, панель настроек, URL, вывод результатов
   assets/js/charts.js      — графики и диаграммы (Chart.js, подписи KaTeX)
   assets/js/solver.js      — метод Ньютона (трёхдиагональный якобиан) и ленточный решатель СЛАУ
-  assets/js/tex.js, theme.js, xlsx.js — формулы KaTeX, светлая/тёмная тема, выгрузка в Excel
+  assets/js/tex.js, theme.js — формулы KaTeX, светлая/тёмная тема
   assets/js/models/
     registry.js            — каталог моделей: названия, «О модели», заглушки
     fisher.js              — модель Фишера
