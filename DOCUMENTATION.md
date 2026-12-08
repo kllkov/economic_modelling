@@ -306,7 +306,7 @@ type Group = { agent: string, items: string[], system?: boolean, notes?: string[
 | `tc(c)` | цвет → цвет | светлый цвет модели → его пара в тёмной теме (`DARK_MAP`) |
 | `tcMap(o)` | объект цветов → Proxy | то же для набора цветов |
 | `drawChart(canvas, series, opts)` | `series: {label, data: [x,y][], kind?: 'base'}[]`; `opts: {discrete, zero?, lines?: {x, color, dash}[], log?, xmax, xLabel?, lagJump?}` → Chart | график по времени (IRF, траектории); в моменты событий линия разрывается на скачках (`splitJumps`) |
-| `drawDiagram(canvas, series, opts)` | `series: {label, data, color, width?, dash?, points?, pointRadius?, fn?}[]`; `opts: {xLabel, yLabel?, xmin, xmax, ymin, ymax, vlines?: {x, color, dash?, label, yTo}[], hlines?, discrete?, log?, zoom?, marksOnAxis?}` → Chart | диаграммы моделей, графики сходимости и ТСР; кривые с `fn` пересчитываются при зуме |
+| `drawDiagram(canvas, series, opts)` | `series: {label, data, color, width?, dash?, points?, pointRadius?, fn?}[]`; `opts: {xLabel, yLabel?, xmin, xmax, ymin, ymax, vlines?: {x, color, dash?, label, yTo}[], hlines?, discrete?, log?, zoom?, marksOnAxis?, ends?}` → Chart | диаграммы моделей, графики сходимости и ТСР; кривые с `fn` пересчитываются при зуме. `ends: true` — подписи осей у концов осей: x — под осью у правого конца, y — слева от оси над её верхним концом (сверху добавляется отступ); `app.js` ставит его всем графикам секций с `diagram: true` (основные диаграммы моделей), на остальных графиках подпись x — по центру под осью |
 | `halfLife(data, ss, discrete)` | `data: [x,y][]`, `ss` — стационар → `{x, y}` \| null | точка, где отклонение от стационара уменьшилось вдвое (период полусходимости) |
 | `sample(fn, lo, hi, n = 1200)` | → `[x,y][]` | дискретизация функции |
 | `zoomReset(chart)` | — | сброс зума (двойной щелчок) |
@@ -484,6 +484,7 @@ python3 tests/independent_scipy.py   # независимый решатель �
 - График шокируемого параметра — единица «Δ» (не «от s.s.»).
 - Метки времени: t₀ (объявление) — штрих-пунктир, t̂ (шок) — пунктир, конец временного шока — точки.
 - Зум — только выделением прямоугольника.
+- На основных диаграммах моделей подпись горизонтальной оси — под осью у её правого конца, вертикальной — слева от оси над её верхним концом (выше последней отметки). На остальных графиках (IRF, траектории, сходимость, ТСР) подпись t — по центру под осью.
 - Палитра — лавандовый и небесно-голубой; зелёный не используется. Обе темы — через `COLORS`, `tc`, `tcMap`.
 
 ### Структура страницы и панели

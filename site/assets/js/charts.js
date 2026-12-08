@@ -47,10 +47,11 @@ const place = (node, x, y, color) => {
   if (color) node.style.color = color;
 };
 
-// подпись оси x: формула по центру под осью (место под неё резервирует пустой заголовок Chart.js)
-function axisLabel(chart, src) {
+// подпись оси x: формула под осью (место под неё резервирует пустой заголовок Chart.js) — по центру,
+// а на основных диаграммах моделей (ends) — у правого конца оси
+function axisLabel(chart, src, ends) {
   const sx = chart.scales.x, n = texItem(chart, 'x-axis', src, 'axis');
-  place(n, (sx.left + sx.right) / 2 - n.offsetWidth / 2, sx.bottom - n.offsetHeight + 2);
+  place(n, ends ? sx.right - n.offsetWidth : (sx.left + sx.right) / 2 - n.offsetWidth / 2, sx.bottom - n.offsetHeight + 2);
 }
 
 const texLayer = {
@@ -60,8 +61,13 @@ const texLayer = {
     opts.prepare?.(chart);
   },
   afterDraw(chart, _args, opts) {
-    if (opts.xLabel) axisLabel(chart, opts.xLabel);
-    if (opts.yLabel) { const n = texItem(chart, 'y-axis', opts.yLabel, 'axis'); place(n, chart.chartArea.left + 6, chart.chartArea.top + 2); }
+    if (opts.xLabel) axisLabel(chart, opts.xLabel, opts.ends);
+    if (opts.yLabel) {
+      // подпись оси y: внутри области графика у верхнего края, а на основных диаграммах (ends) — слева от оси над её верхним концом
+      const n = texItem(chart, 'y-axis', opts.yLabel, 'axis'), A = chart.chartArea;
+      if (opts.ends) place(n, A.left - n.offsetWidth - 4, A.top - n.offsetHeight - 2);
+      else place(n, A.left + 6, A.top + 2);
+    }
     opts.draw?.(chart);
     if (!chart.$tex) return;
     for (const [k, it] of chart.$tex.items) if (!it.used) { it.node.remove(); chart.$tex.items.delete(k); }
@@ -435,7 +441,8 @@ export function zoomReset(chart) { chart.resetZoom(); resample(chart); }
  * series: [{ data: [[x,y]...], label, color, width, dash, points, pointRadius, curveLabel, fn }]
  *   fn — функция кривой: при приближении (opts.zoom) кривая пересчитывается на видимом отрезке
  *   label — текст с формулами $…$ (для подсказки), curveLabel — формула TeX у кривой
- * opts: { xLabel, yLabel, xmin, xmax, ymin, ymax, vlines: [{x, color, dash, label, yTo}], hlines: [{y, color, dash}], discrete, zoom, marksOnAxis }
+ * opts: { xLabel, yLabel, xmin, xmax, ymin, ymax, vlines: [{x, color, dash, label, yTo}], hlines: [{y, color, dash}], discrete, zoom, marksOnAxis, ends }
+ *   ends — подписи осей у концов осей (основные диаграммы моделей): x — справа под осью, y — слева над осью
  *   xLabel и label отметок — формулы TeX
  */
 export function drawDiagram(canvas, series, opts) {
@@ -474,13 +481,13 @@ export function drawDiagram(canvas, series, opts) {
     options: {
       animation: false, responsive: true, devicePixelRatio: DPR, maintainAspectRatio: false, parsing: false, normalized: true,
       interaction: { mode: 'nearest', intersect: false },
-      layout: { padding: { top: 8, right: 8 } },
+      layout: { padding: { top: opts.ends && opts.yLabel ? 26 : 8, right: 8 } },
       scales: sc,
       plugins: {
         legend: { display: false },
         tooltip: tooltipOpts((items) => `$${xLabel} = ${(+items[0].parsed.x).toFixed(opts.discrete ? 0 : 2)}$`),
         curveLines: { vlines, hlines: opts.hlines || [] },
-        texLayer: { xLabel, yLabel: opts.yLabel, prepare: (chart) => prepareMarks(chart, vlines, !!opts.marksOnAxis), draw: curveLabels },
+        texLayer: { xLabel, yLabel: opts.yLabel, ends: !!opts.ends, prepare: (chart) => prepareMarks(chart, vlines, !!opts.marksOnAxis), draw: curveLabels },
         zoom: opts.zoom ? {
           limits: { x: { min: opts.xmin ?? 0, max: opts.xmax, minRange: (opts.xmax - (opts.xmin ?? 0)) * 1e-3 }, y: { min: opts.ymin ?? 'original', max: 'original' } },
           // увеличение только рамкой, выделенной мышью; колесо и щипок не масштабируют (иначе мешают листать страницу), Shift + перетаскивание сдвигает

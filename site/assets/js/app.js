@@ -419,7 +419,8 @@ function run() {
       grid.append(el('div', { class: 'chart-card' },
         C.title ? el('div', { class: 'ct' }, el('span', {}, C.sym ? `${C.title}, ` : C.title, C.sym ? texInline(C.sym) : null), el('span', { class: 'u' }, C.unit || '')) : null,
         el('div', { class: 'chart-box' }, cv)));
-      extraDraws.push(() => current.charts.push(drawDiagram(cv, C.series, C.opts)));
+      // на основных диаграммах моделей подписи осей стоят у концов осей
+      extraDraws.push(() => current.charts.push(drawDiagram(cv, C.series, X.diagram ? { ...C.opts, ends: true } : C.opts)));
     }
     const scaleSeg = X.scaleToggle ? el('div', { class: 'toggles pad-top' }, el('div', { class: 'seg' },
       el('button', { type: 'button', class: view.convScale === 'linear' ? 'on' : '', onclick: () => { view.convScale = 'linear'; run(); } }, 'линейная'),
