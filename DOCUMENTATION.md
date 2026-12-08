@@ -451,7 +451,7 @@ python3 tests/independent_scipy.py   # независимый решатель �
 2. cache-busting — ко всем локальным `.css`/`.js` в HTML и ко всем относительным `import` дописывается `?v=<первые 8 символов SHA>`, чтобы браузеры не брали старые файлы из кэша;
 3. `upload-pages-artifact` → `deploy-pages`.
 
-Известный сбой: шаг `deploy-pages` иногда падает с «Deployment failed, try again later». `gh run rerun --failed` даёт ошибку «Multiple artifacts»; помогает пустой коммит: `git commit --allow-empty -m "Повторный деплой (сбой GitHub Pages)"`.
+Известный сбой: шаг `deploy-pages` иногда падает с «Deployment failed, try again later». `gh run rerun --failed` даёт ошибку «Multiple artifacts»; помогает пустой коммит: `git commit --allow-empty -m "Повторный деплой (сбой GitHub Pages)"`. Бывает и «No artifacts named \"github-pages\" were found» / «Fetching artifact metadata failed» — тоже сбой на стороне GitHub: если пустой коммит сразу не помог, подождать несколько минут и сделать ещё один.
 
 Правило работы: после любых изменений логики или формул — **полный** `npm test` до коммита.
 
