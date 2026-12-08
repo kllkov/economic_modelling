@@ -1,5 +1,5 @@
 // Проверки модели Солоу против аналитических решений.
-import { solve, defaults, formulas, steadyTable, chartSpecs } from '../site/assets/js/models/solow.js';
+import { solve, defaults, formulas, steadyTable, chartSpecs, extraBlocks, ssCharts, normalize } from '../site/assets/js/models/solow.js';
 import assert from 'node:assert/strict';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
@@ -105,14 +105,15 @@ const idx = (r, t) => r.t.findIndex((x) => Math.abs(x - t) < 1e-9);
 {
   const sizes = { tfp: 10, k: -30, s: 0.05, n: 0.01, g: 0.01, delta: 0.02 };
   let cnt = 0;
-  for (const time of ['discrete', 'continuous']) for (const variant of ['base', 'tp']) for (const version of ['decentralized', 'centralized'])
+  for (const time of ['discrete', 'continuous']) for (const variant of ['base', 'tp']) for (const trendN of [true, false]) for (const version of ['decentralized', 'centralized'])
     for (const shockTarget of Object.keys(sizes)) for (const shockPersistence of ['permanent', 'temporary']) {
       if ((shockTarget === 'tfp' || shockTarget === 'g') && variant !== 'tp') continue;
-      const st = { ...defaults, time, variant, version, shockTarget, shockPersistence, shockSize: sizes[shockTarget] };
+      if (shockTarget === 'n' && !trendN) continue;
+      const st = { ...defaults, time, variant, trendN, version, shockTarget, shockPersistence, shockSize: sizes[shockTarget] };
       const r = solve(st);
       assert.ok(r.ok, `${JSON.stringify(st)}: ${r.errors}`);
       for (const sp of chartSpecs(st)) assert.ok(r.irf[sp.id].every(Number.isFinite) && r.levels[sp.id].every(Number.isFinite), `${sp.id} конечен`);
-      formulas(st); steadyTable(st, r);
+      formulas(st); steadyTable(st, r); extraBlocks(st, r); ssCharts(st, r);
       cnt++;
     }
   console.log(`комбинаций: ${cnt}`);
@@ -194,5 +195,26 @@ for (const time of ['discrete', 'continuous']) for (const variant of ['base', 't
   near(r.irf.k.at(-1), 0, 1e-6, 'k̃ возвращается к стационару');
   const q = run({ ...o, shockTarget: 'k', shockSize: -20 });
   near(q.agg.k[j] / q.baseAgg.k[j], 0.8, 1e-9, 'шок на K: агрегатный K ниже на 20%'); near(q.irf.L[j], 0, 1e-12, 'шок на K не трогает L');
+}
+// 15. Без роста населения (trendN = false): то же, что n = 0; без трендов стационар K* = (s/δ)^{1/(1−α)};
+//     шоки n и L недоступны; галочка ТП синхронизирована с variant
+for (const time of ['discrete', 'continuous']) for (const variant of ['base', 'tp']) {
+  const o = { time, variant, shockTarget: 's', shockSize: 0.05, tHat: 5, horizon: 80 };
+  const a = run({ ...o, trendN: false, n: 0.03 }), b = run({ ...o, trendN: true, n: 0 });
+  for (const v of ['k', 'y', 'c', 'gy']) a.levels[v].forEach((x, i) => near(x, b.levels[v][i], 1e-12, `trendN=false ≡ n=0 (${v}, ${time}, ${variant})`));
+  near(a.levels.L.at(-1), 1, 1e-12, 'L_t = 1');
+  if (variant === 'base') near(a.ss0.k, Math.pow(defaults.s / defaults.delta, 1 / (1 - defaults.alpha)), 1e-12, `K* = (s/δ)^(1/(1−α)) (${time})`);
+  assert.ok(!solve({ ...defaults, time, variant, trendN: false, shockTarget: 'n' }).ok, 'шок n без роста населения запрещён');
+  assert.ok(!solve({ ...defaults, time, variant, trendN: false, shockTarget: 'L' }).ok, 'шок L без роста населения запрещён');
+}
+{
+  const st = { ...defaults, shockTarget: 'n', trendN: false };
+  normalize(st, 'trendN');
+  assert.equal(st.shockTarget, 'k', 'при выключении роста населения шок n заменяется');
+  const u = { ...defaults, trendG: false }; normalize(u, 'trendG'); assert.equal(u.variant, 'base', 'галочка ТП выключает variant');
+  const w = { ...defaults, variant: 'base' }; normalize(w); assert.equal(w.trendG, false, 'старая ссылка variant=base: галочка ТП снята');
+  const agg = { ...defaults, variant: 'base', trendN: false };
+  assert.ok(chartSpecs(agg).every((sp) => !sp.aggSym), 'без трендов переключатель единиц не нужен');
+  assert.equal(chartSpecs(agg).find((sp) => sp.id === 'k').sym, 'K_t', 'без трендов — агрегаты');
 }
 console.log('Модель Солоу: все проверки пройдены');

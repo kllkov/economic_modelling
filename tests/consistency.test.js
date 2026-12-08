@@ -93,17 +93,18 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
 {
   let n = 0;
   for (const time of ['discrete', 'continuous']) for (const version of ['decentralized', 'centralized'])
-    for (const variant of ['base', 'tp']) for (const utility of ['crra', 'log', 'cara']) for (const objective of ['mill', 'bentham']) for (const shockTarget of ['k', 'L']) {
+    for (const variant of ['base', 'tp']) for (const trendN of [true, false]) for (const utility of ['crra', 'log', 'cara']) for (const objective of ['mill', 'bentham']) for (const shockTarget of ['k', 'L']) {
       if (utility === 'cara' && variant === 'tp') continue;
-      const st = { ...ramsey.defaults, time, version, variant, utility, objective, n: 0.01, shockTarget, shockSize: -30, tHat: 0, horizon: 60 };
+      if (!trendN && (shockTarget === 'L' || objective === 'bentham')) continue;   // без роста населения шока на L нет, Милль = Бентам
+      const st = { ...ramsey.defaults, time, version, variant, trendN, utility, objective, n: 0.01, shockTarget, shockSize: -30, tHat: 0, horizon: 60 };
       const res = ramsey.solve(st);
       assert.ok(res.ok, JSON.stringify(st) + res.errors);
       const F = ramsey.formulas(st);
       const tp = variant === 'tp', D = time === 'discrete', h = res.t[1] - res.t[0];
       const P = { '\\alpha': st.alpha, '\\beta': st.beta, '\\delta': st.delta, '\\sigma': utility === 'log' ? 1 : st.sigma,
-        '\\theta': st.theta, '\\rho': st.rho, n: st.n, g: tp ? st.g : 0 };
+        '\\theta': st.theta, '\\rho': st.rho, n: trendN ? st.n : 0, g: tp ? st.g : 0 };
       const L = res.levels, E = res.eff;
-      const where = `Рамсей ${time} ${version} ${variant} ${utility} ${objective}`;
+      const where = `Рамсей ${time} ${version} ${variant}${trendN ? '' : ' без роста населения'} ${utility} ${objective}`;
       const pts = D ? [1, 2, 5, 10, 20] : [11, 25, 60, 120, 250];
       for (const i of pts) {
         let V;
@@ -113,6 +114,7 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
             '\\tilde w_t': L.w[i] / L.E[i], '\\tilde\\pi_t': 0 });
           else Object.assign(V, { 'c_{t+1}': L.c[i + 1], c_t: L.c[i], 'k_{t+1}': L.k[i + 1], k_t: L.k[i], '\\pi_t': 0 });
           if (utility === 'cara') Object.assign(V, { 'c_{t+1}': L.c[i + 1], c_t: L.c[i] });
+          Object.assign(V, { 'C_{t+1}': L.c[i + 1], C_t: L.c[i], 'K_{t+1}': L.k[i + 1], K_t: L.k[i] });   // без трендов (L_t = 1)
         } else {
           // непрерывное время записано с индексом t, как и дискретное
           V = { ...P, r_t: L.r[i] / 100, w_t: L.w[i], E_t: L.E[i], E_0: L.E[0], L_0: L.L[0], L_t: L.L[i], '\\dot L_t': deriv(L.L, i, h), '\\dot E_t': deriv(L.E, i, h) };
@@ -120,6 +122,7 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
             '\\tilde w_t': L.w[i] / L.E[i], '\\tilde\\pi_t': 0 });
           else Object.assign(V, { '\\dot c_t': deriv(L.c, i, h), c_t: L.c[i], '\\dot k_t': deriv(L.k, i, h), k_t: L.k[i], '\\pi_t': 0 });
           if (utility === 'cara') Object.assign(V, { '\\dot c_t': deriv(L.c, i, h), c_t: L.c[i] });
+          Object.assign(V, { '\\dot C_t': deriv(L.c, i, h), C_t: L.c[i], '\\dot K_t': deriv(L.k, i, h), K_t: L.k[i] });
         }
         const kv = tp ? E.k[i] : L.k[i];
         Object.assign(V, { [tp ? '\\tilde k_t^D' : 'k_t^D']: kv, [tp ? '\\tilde k_t^S' : 'k_t^S']: kv, 'L_t^D': L.L[i], 'L_t^S': L.L[i] });
@@ -134,7 +137,7 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
       // стационар
       const S = res.ss0;
       const VS = { ...P, '\\tilde k^*': S.k, 'k^*': S.k, '\\tilde y^*': S.y, 'y^*': S.y, '\\tilde i^*': S.i, 'i^*': S.i, '\\tilde c^*': S.c, 'c^*': S.c,
-        'r^*': S.r, 's^*': S.s, '\\tilde w^*': S.w, 'w^*': S.w, 'F^{\\prime}_K': S.r + st.delta, 'F^{\\prime}_L': S.w, '\\tilde F^{\\prime}_L': S.w };
+        'r^*': S.r, 's^*': S.s, '\\tilde w^*': S.w, 'w^*': S.w, 'K^*': S.k, 'Y^*': S.y, 'I^*': S.i, 'C^*': S.c, 'F^{\\prime}_K': S.r + st.delta, 'F^{\\prime}_L': S.w, '\\tilde F^{\\prime}_L': S.w };
       // таблица ТСР: «величина = формула» и «величина = значение»
       for (const r of ramsey.steadyTable(st, res)) {
         check(`${r.sym}=${r.tex}`, VS, { abs: 1e-10, rel: 1e-10 }, `${where}, таблица ТСР (${r.name})`);
@@ -148,28 +151,29 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
 // ─────────────── модель Солоу ───────────────
 {
   let n = 0;
-  for (const time of ['discrete', 'continuous']) for (const version of ['decentralized', 'centralized']) for (const variant of ['base', 'tp']) for (const shockTarget of ['k', 'L']) {
-    const st = { ...solow.defaults, time, version, variant, shockTarget, shockSize: -40, tHat: 0, horizon: 60 };
+  for (const time of ['discrete', 'continuous']) for (const version of ['decentralized', 'centralized']) for (const variant of ['base', 'tp']) for (const trendN of [true, false]) for (const shockTarget of ['k', 'L']) {
+    if (!trendN && shockTarget === 'L') continue;   // без роста населения шока на L нет
+    const st = { ...solow.defaults, time, version, variant, trendN, shockTarget, shockSize: -40, tHat: 0, horizon: 60 };
     const res = solow.solve(st);
     assert.ok(res.ok);
     const F = solow.formulas(st);
     const tp = variant === 'tp', D = time === 'discrete', h = res.t[1] - res.t[0];
-    const P = { '\\alpha': st.alpha, '\\delta': st.delta, n: st.n, g: tp ? st.g : 0, s: st.s };
+    const P = { '\\alpha': st.alpha, '\\delta': st.delta, n: trendN ? st.n : 0, g: tp ? st.g : 0, s: st.s };
     const L = res.levels, E = res.eff, A = res.agg;
-    const where = `Солоу ${time} ${version} ${variant}`;
+    const where = `Солоу ${time} ${version} ${variant}${trendN ? '' : ' без роста населения'}`;
     const pts = D ? [1, 2, 5, 10, 20] : [11, 25, 60, 120, 250];
     for (const i of pts) {
       let V;
       if (D) {
         V = { ...P, r_t: L.r[i] / 100, w_t: L.w[i], E_t: L.E[i], E_0: L.E[0], L_0: L.L[0], 'E_{t+1}': L.E[i + 1], L_t: L.L[i], 'L_{t+1}': L.L[i + 1],
-          Y_t: A.y[i], K_t: A.k[i], 'K_{t+1}': A.k[i + 1], C_t: A.c[i], I_t: A.i[i] };
+          Y_t: A.y[i], K_t: A.k[i], 'K_{t+1}': A.k[i + 1], C_t: A.c[i], I_t: A.i[i], B_t: A.k[i], 'B_{t+1}': A.k[i + 1] };
         if (tp) Object.assign(V, { '\\tilde k_{t+1}': E.k[i + 1], '\\tilde k_t': E.k[i], '\\tilde b_{t+1}': E.k[i + 1], '\\tilde b_t': E.k[i],
           '\\tilde c_t': E.c[i], '\\tilde y_t': E.y[i], '\\tilde i_t': E.i[i], '\\tilde w_t': L.w[i] / L.E[i] });
         else Object.assign(V, { 'k_{t+1}': L.k[i + 1], k_t: L.k[i], 'b_{t+1}': L.k[i + 1], b_t: L.k[i], c_t: L.c[i], y_t: L.y[i], i_t: L.i[i] });
       } else {
         // непрерывное время записано с индексом t, как и дискретное
         V = { ...P, r_t: L.r[i] / 100, w_t: L.w[i], E_t: L.E[i], E_0: L.E[0], L_0: L.L[0], L_t: L.L[i], '\\dot L_t': deriv(L.L, i, h), '\\dot E_t': deriv(L.E, i, h),
-          Y_t: A.y[i], K_t: A.k[i], C_t: A.c[i], I_t: A.i[i] };
+          Y_t: A.y[i], K_t: A.k[i], C_t: A.c[i], I_t: A.i[i], '\\dot K_t': deriv(A.k, i, h), '\\dot B_t': deriv(A.k, i, h), B_t: A.k[i] };
         if (tp) Object.assign(V, { '\\dot{\\tilde k}_t': deriv(E.k, i, h), '\\tilde k_t': E.k[i], '\\dot{\\tilde b}_t': deriv(E.k, i, h), '\\tilde b_t': E.k[i],
           '\\tilde c_t': E.c[i], '\\tilde y_t': E.y[i], '\\tilde i_t': E.i[i], '\\tilde w_t': L.w[i] / L.E[i] });
         else Object.assign(V, { '\\dot k_t': deriv(L.k, i, h), k_t: L.k[i], '\\dot b_t': deriv(L.k, i, h), b_t: L.k[i], c_t: L.c[i], y_t: L.y[i], i_t: L.i[i] });
@@ -184,7 +188,7 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
     }
     const S = res.ss0;
     const VS = { ...P, '\\tilde k^*': S.k, 'k^*': S.k, '\\tilde y^*': S.y, 'y^*': S.y, '\\tilde c^*': S.c, 'c^*': S.c, 'r^*': S.r, '\\tilde w^*': S.w, 'w^*': S.w, 'F^{\\prime}_K': S.r + st.delta, 'F^{\\prime}_L': S.w, '\\tilde F^{\\prime}_L': S.w,
-      '\\tilde k_{GR}': S.kGR, 'k_{GR}': S.kGR, 's_{GR}': st.alpha };
+      '\\tilde k_{GR}': S.kGR, 'k_{GR}': S.kGR, 's_{GR}': st.alpha, 'K^*': S.k, 'Y^*': S.y, 'C^*': S.c, 'I^*': S.i, 'K_{GR}': S.kGR, 'C_{GR}': S.cGR };
     Object.assign(VS, { '\\tilde i^*': S.i, 'i^*': S.i, '\\tilde c_{GR}': S.cGR, 'c_{GR}': S.cGR });
     for (const r of solow.steadyTable(st, res)) if (r.key) {
       check(`${r.sym}=${r.tex}`, VS, { abs: 1e-10, rel: 1e-10 }, `${where}, таблица ТСР (${r.name})`);

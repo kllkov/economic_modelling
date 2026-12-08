@@ -16,9 +16,9 @@ const MIT_NOTE = 'Только неожиданный перманентный: 
 const SHOCK_TARGETS = {
   k:     { label: 'Капитал $K_t$', kind: 'state', unit: '%', def: -20, step: 1 },
   tfp:   { label: 'Уровень технологии $E_t$', kind: 'param', group: 'state', unit: '%', def: 10, step: 1, variant: 'tp' },
-  L:     { label: 'Уровень населения $L_t$', kind: 'state', unit: '%', def: 10, step: 1 },
+  L:     { label: 'Уровень населения $L_t$', kind: 'state', unit: '%', def: 10, step: 1, trendN: true },
   g:     { label: 'Темп роста технологии $g$', kind: 'param', unit: 'Δ', def: 0.01, step: 0.005, variant: 'tp', notUtility: 'cara' },
-  n:     { label: 'Темп роста населения $n$', kind: 'param', unit: 'Δ', def: 0.01, step: 0.005 },
+  n:     { label: 'Темп роста населения $n$', kind: 'param', unit: 'Δ', def: 0.01, step: 0.005, trendN: true },
   beta:  { label: 'Дисконт-фактор $\\beta$', kind: 'param', unit: 'Δ', def: 0.01, step: 0.005, time: 'discrete' },
   rho:   { label: 'Ставка дисконтирования $\\rho$', kind: 'param', unit: 'Δ', def: -0.01, step: 0.005, time: 'continuous' },
   sigma: { label: 'Неприятие риска $\\sigma$', kind: 'param', unit: 'Δ', def: 1, step: 0.25, utility: 'crra', onlyMIT: true,
@@ -33,7 +33,7 @@ const PAR_CHART = { delta: ['Норма выбытия капитала', '\\del
   sigma: ['Неприятие риска', '\\sigma_t'], theta: ['Неприятие риска', '\\theta_t'], g: ['Темп роста технологии', 'g_t'] };
 
 export const defaults = {
-  time: 'discrete', version: 'centralized', variant: 'tp', objective: 'mill',
+  time: 'discrete', version: 'centralized', variant: 'tp', trendG: true, trendN: true, objective: 'mill',
   utility: 'crra', production: 'cd',
   alpha: 0.3, beta: 0.96, rho: 0.04, delta: 0.1, sigma: 2, theta: 1, g: 0.02, n: 0.01,
   shockTarget: 'k', shockSize: -20, shockTiming: 'unexpected', tHat: 15, t0: 5,
@@ -44,7 +44,7 @@ export const defaults = {
 function shockTargetsFor(s) {
   return Object.entries(SHOCK_TARGETS)
     .filter(([, d]) => (!d.time || d.time === s.time) && (!d.utility || d.utility === s.utility)
-      && (!d.variant || d.variant === s.variant) && d.notUtility !== s.utility)
+      && (!d.variant || d.variant === s.variant) && (!d.trendN || s.trendN !== false) && d.notUtility !== s.utility)
     .sort(([, a], [, b]) => ((a.group ?? a.kind) === 'state' ? 0 : 1) - ((b.group ?? b.kind) === 'state' ? 0 : 1))
     .map(([v, d]) => ({ v, l: d.label }));
 }
@@ -56,12 +56,9 @@ export const controls = [
     options: [{ v: 'centralized', l: 'Централизованная' }, { v: 'decentralized', l: 'Децентрализованная' }] },
   { id: 'time', label: 'Время', type: 'segmented',
     options: [{ v: 'discrete', l: 'Дискретное' }, { v: 'continuous', l: 'Непрерывное' }] },
-  { id: 'variant', label: 'Технологический прогресс', type: 'select',
-    options: [
-      { v: 'base', l: 'Отсутствует' },
-      { v: 'tp', l: 'Трудосберегающий' },
-    ] },
-  { id: 'objective', label: 'Целевая функция', type: 'segmented',
+  { id: 'trends', label: 'Тренды', type: 'checks', dropdown: true, emptyLabel: 'Нет', items: [{ id: 'trendG', l: 'Трудосберегающий ТП' }, { id: 'trendN', l: 'Рост населения' }] },
+  // без роста населения L_t = 1, и целевые функции Милля и Бентама совпадают
+  { id: 'objective', label: 'Целевая функция', type: 'segmented', show: (s) => s.trendN !== false,
     options: (s) => (s.time === 'discrete'
       ? [{ v: 'mill', l: '$\\sum\\beta^t u(c_t)$' }, { v: 'bentham', l: '$\\sum\\beta^t L_t u(c_t)$' }]
       : [{ v: 'mill', l: '$\\int e^{-\\rho t}u(c)\\,dt$' }, { v: 'bentham', l: '$\\int e^{-\\rho t}L u(c)\\,dt$' }]),
@@ -86,14 +83,14 @@ export const controls = [
   { id: 'rho', label: '$\\rho$ — ставка дисконтирования', type: 'number', min: 0.001, max: 0.5, step: 0.005,
     show: (s) => s.time === 'continuous' },
   { id: 'delta', label: '$\\delta$ — выбытие капитала', type: 'number', min: 0, max: 0.99, step: 0.01 },
-  { id: 'n', label: '$n$ — темп роста $L_t$', type: 'number', min: -0.05, max: 1, step: 0.005 },
+  { id: 'n', label: '$n$ — темп роста $L_t$', type: 'number', min: -0.05, max: 1, step: 0.005, show: (s) => s.trendN !== false },
   { id: 'sigma', label: '$\\sigma$ — неприятие риска', type: 'number', min: 0.1, max: 10, step: 0.1,
     show: (s) => s.utility === 'crra' },
   { id: 'theta', label: '$\\theta$ — неприятие риска', type: 'number', min: 0.05, max: 10, step: 0.05,
     show: (s) => s.utility === 'cara' },
   { id: 'g', label: '$g$ — темп роста $E_t$', type: 'number', min: 0, max: 1, step: 0.005,
     show: (s) => s.variant === 'tp' },
-  { id: 'k0', label: (s) => `$${s.variant === 'tp' ? '\\tilde k_0' : 'k_0'}$ — начальная капиталовооружённость`, type: 'number', min: 0.01, max: 100, step: 0.1 },
+  { id: 'k0', label: (s) => (nm(s).mode === 'agg' ? '$K_0$ — начальный капитал' : `$${nm(s).v('k')}_0$ — начальная капиталовооружённость`), type: 'number', min: 0.01, max: 100, step: 0.1 },
 
   { section: 'Шок' },
   { id: 'shockTarget', label: 'На что шок', type: 'select', rich: true, options: shockTargetsFor,
@@ -126,6 +123,10 @@ export const controls = [
 
 // Согласование настроек при изменении (вызывается UI после каждого изменения)
 export function normalize(s, changed) {
+  // тренды — две галочки: trendG синхронизирован с variant ('tp' / 'base'), trendN — рост населения
+  for (const k of ['trendG', 'trendN']) s[k] = s[k] === true || s[k] === 'true';
+  if (changed === 'trendG') s.variant = s.trendG ? 'tp' : 'base';
+  else s.trendG = s.variant === 'tp';
   s.shockDur = Math.max(1, Math.round(+s.shockDur || 1));
   if (!s.objective) s.objective = 'mill';
   const allowed = shockTargetsFor(s).map((o) => o.v);
@@ -144,6 +145,27 @@ export function normalize(s, changed) {
   }
   return s;
 }
+
+// Обозначения по трендам: с ТП — на эффективного работника (тильда), только с ростом населения — на работника,
+// без трендов — агрегаты (L_t = 1). GD — множитель в дискретном законе накопления, depC — (n+g+δ) в непрерывном.
+function nm(s) {
+  const hasG = s.variant === 'tp', hasN = s.trendN !== false;
+  const mode = hasG ? 'eff' : hasN ? 'pc' : 'agg';
+  const v = (lo) => (mode === 'eff' ? `\\tilde ${lo}` : mode === 'pc' ? lo : lo.toUpperCase());
+  const gs = [hasN && 'n', hasG && 'g'].filter(Boolean);
+  const GD = hasN && hasG ? '(1+n)(1+g)' : gs.length ? `(1+${gs[0]})` : '';
+  const depC = gs.length ? `(${[...gs, '\\delta'].join('+')})` : '\\delta ';
+  const depD = hasN && hasG ? '\\big[(1+n)(1+g)-1+\\delta\\big]' : depC;
+  const D = s.time === 'discrete';
+  const popLaw = D ? 'L_{t+1}=(1+n)L_t' : '\\dot L_t/L_t=n', tpLaw = D ? 'E_{t+1}=(1+g)E_t' : '\\dot E_t/E_t=g';
+  const law = hasN && hasG ? `${popLaw},\\qquad ${tpLaw},\\qquad L_0=E_0=1` : hasN ? `${popLaw},\\qquad L_0=1`
+    : hasG ? `${tpLaw},\\qquad E_0=1,\\qquad L_t=1` : 'L_t=1';
+  return { hasG, hasN, mode, v, GD, depC, dep: D ? depD : depC, law, w: hasG ? '\\tilde w' : 'w',
+    e: mode === 'eff' ? ' на эфф. работника' : mode === 'pc' ? ' на работника' : '',
+    kName: mode === 'agg' ? 'капитал' : `капиталовооружённость${hasG ? ' на эфф. работника' : ''}` };
+}
+// без роста населения n = 0, а целевые функции Милля и Бентама совпадают (пишется Милль)
+const noN = (s) => (s.trendN === false ? { ...s, n: 0, objective: 'mill' } : s);
 
 // момент, когда временный шок на N периодов исчезает (для разметки графиков)
 const shockEnd = (x) => (x.shockPersistence === 'temporary' && x.tempMode === 'fixed' && SHOCK_TARGETS[x.shockTarget]?.kind !== 'state' ? x.tHat + x.shockDur : null);
@@ -236,6 +258,7 @@ function validate(s) {
     errors.push('Для ожидаемого шока момент объявления $t_0$ должен быть раньше $\\hat t$.');
   if (s.shockTarget === 'g' && (s.variant !== 'tp' || s.utility === 'cara')) errors.push('Шок темпа роста технологии доступен только с технологическим прогрессом и не для CARA.');
   if (s.shockTarget === 'tfp' && s.variant !== 'tp') errors.push('Шок технологии доступен только в вариации с технологическим прогрессом.');
+  if ((s.shockTarget === 'n' || s.shockTarget === 'L') && s.trendN === false) errors.push('Шоки населения доступны только с ростом населения.');
   if (!(s.k0 > 0)) errors.push('Начальная капиталовооружённость должна быть положительной.');
   if (s.shockTarget === 'k' && s.shockSize <= -100) errors.push('Капитал не может упасть больше чем на 100%.');
   if (s.shockTarget === 'L' && s.shockSize <= -100) errors.push('Население не может упасть больше чем на 100%.');
@@ -325,6 +348,7 @@ function solvePath(s, h, N, scale, guess) {
 }
 
 export function solve(s) {
+  s = noN(s);
   const errors = validate(s);
   if (errors.length) return { ok: false, errors };
   // dt и Tsolve — служебные параметры для проверок точности (в интерфейсе не используются)
@@ -403,22 +427,25 @@ export function solve(s) {
 // ───────────────────────────── Графики ─────────────────────────────
 
 export function chartSpecs(s) {
+  s = noN(s);
   const cen = s.version === 'centralized';
-  const tp = s.variant === 'tp';
+  const tp = s.variant === 'tp', agg = nm(s).mode === 'agg';
   const x = (v) => `${v}_t`;
+  // без трендов переменные — агрегаты: K_t, Y_t, …, переключатель единиц не нужен
+  const q = (lo, title, extra = {}) => ({ id: lo, title, sym: x(agg ? lo.toUpperCase() : lo), ...(agg ? {} : { aggSym: x(lo.toUpperCase()) }), irfUnit: '$\\Delta_{\\%}$ от s.s.', ...extra });
   const showL = Math.abs(s.n) > 0 || s.shockTarget === 'n' || s.shockTarget === 'L';
   const specs = [
     ...(tp ? [{ id: 'E', title: 'Технология', sym: x('E'), irfUnit: '$\\Delta_{\\%}$ от тренда', noEff: true, levelOnly: true }] : []),
     ...(showL ? [{ id: 'L', title: 'Население', sym: x('L'), irfUnit: '$\\Delta_{\\%}$ от тренда', noEff: true, levelOnly: true }] : []),
-    { id: 'c', title: 'Потребление', sym: x('c'), aggSym: x('C'), irfUnit: '$\\Delta_{\\%}$ от s.s.' },
-    { id: 'k', title: 'Капитал', wTitle: 'Капиталовооружённость', sym: x('k'), aggSym: x('K'), irfUnit: '$\\Delta_{\\%}$ от s.s.' },
-    { id: 'y', title: 'Выпуск', sym: x('y'), aggSym: x('Y'), irfUnit: '$\\Delta_{\\%}$ от s.s.' },
-    { id: 'i', title: 'Инвестиции', sym: x('i'), aggSym: x('I'), irfUnit: '$\\Delta_{\\%}$ от s.s.' },
+    q('c', 'Потребление'),
+    q('k', 'Капитал', agg ? {} : { wTitle: 'Капиталовооружённость' }),
+    q('y', 'Выпуск'),
+    q('i', 'Инвестиции'),
     cen ? { id: 'r', title: 'Отдача от капитала', sym: 'F^{\\prime}_K-\\delta', irfUnit: '$\\Delta$ от s.s.', lvlUnit: '%', noEff: true }
         : { id: 'r', title: 'Ставка процента', sym: x('r'), irfUnit: '$\\Delta$ от s.s.', lvlUnit: '%', noEff: true },
     cen ? { id: 'w', title: 'Предельный продукт труда', sym: 'F^{\\prime}_L', irfUnit: '$\\Delta_{\\%}$ от s.s.' }
         : { id: 'w', title: 'Зарплата', sym: x('w'), irfUnit: '$\\Delta_{\\%}$ от s.s.' },
-    { id: 's', title: 'Норма сбережения', sym: 's_t = i_t/y_t', irfUnit: '$\\Delta$ от s.s.', lvlUnit: '%', noEff: true },
+    { id: 's', title: 'Норма сбережения', sym: agg ? 's_t = I_t/Y_t' : 's_t = i_t/y_t', irfUnit: '$\\Delta$ от s.s.', lvlUnit: '%', noEff: true },
   ];
   const par = PAR_CHART[s.shockTarget];
   if (par) specs.unshift({ id: 'par', title: par[0], sym: par[1], irfUnit: '$\\Delta$', noEff: true, noLog: true });
@@ -442,6 +469,7 @@ const pm = (x) => (x < 0 ? `-${n4(-x)}` : `+${n4(x)}`);
 // Децентрализованная версия — как в курсе: домохозяйства владеют капиталом (активов b нет),
 // получают аренду (r_t + δ)k_t, зарплату и прибыль фирм.
 export function formulas(s) {
+  s = noN(s);
   const D = s.time === 'discrete';
   const tp = s.variant === 'tp';
   const cen = s.version === 'centralized';
@@ -450,20 +478,18 @@ export function formulas(s) {
   const sig = ut === 'log' ? 1 : s.sigma;
   const g = tp ? s.g : 0;
   const a = s.alpha, d = s.delta, nn = s.n;
-  const tl = (v) => (tp ? `\\tilde ${v}` : v);
-  const k = tl('k'), c = tl('c'), w = tl('w'), pi = tp ? '\\tilde\\pi' : '\\pi';
+  const N = nm(s), tl = N.v;
+  const k = tl('k'), c = tl('c'), w = N.w, pi = tp ? '\\tilde\\pi' : '\\pi';
   const fs = { dec: [], cen: [], system: [], shock: [] };
 
   // полезность и предельная полезность от аргумента
   const U = (x) => (ut === 'crra' ? `\\dfrac{${x}^{\\,1-\\sigma}-1}{1-\\sigma}` : ut === 'log' ? `\\ln ${x}` : `-\\dfrac{1}{\\theta}e^{-\\theta ${x}}`);
   const Up = (x) => (ut === 'crra' ? `${x}^{-\\sigma}` : ut === 'log' ? `\\dfrac{1}{${x}}` : `e^{-\\theta ${x}}`);
   const Uw = (x) => (ut === 'cara' ? `\\left(${U(x)}\\right)` : U(x));
-  const cT = '{c_t}';
-  const growthD = tp ? '(1+n)(1+g)' : '(1+n)';
-  const growthC = tp ? '(n+g+\\delta)' : '(n+\\delta)';
-  const popLaw = D ? 'L_{t+1}=(1+n)L_t' : '\\dot L_t/L_t=n';
-  const tpLaw = D ? 'E_{t+1}=(1+g)E_t' : '\\dot E_t/E_t=g';
-  const lawLine = (tp ? `${popLaw},\\qquad ${tpLaw}` : popLaw) + (tp ? ',\\qquad L_0=E_0=1' : ',\\qquad L_0=1');
+  const cT = N.mode === 'agg' ? '{C_t}' : '{c_t}';
+  const growthD = N.GD;
+  const growthC = N.depC;
+  const lawLine = N.law;
 
   // целевая функция и TVC: λ_t = β^t u′(c_t)E_t — теневая цена единицы k̃_{t+1}
   const objD = mill ? `\\sum_{t=0}^{\\infty}\\beta^t${Uw(cT)}` : `\\sum_{t=0}^{\\infty}\\beta^t L_t${Uw(cT)}`;
@@ -510,11 +536,11 @@ export function formulas(s) {
     const K1 = `${k}_{t+1}`;
     const R = cen ? `\\left[1+\\alpha ${K1}^{\\alpha-1}-\\delta\\right]` : '(1+r_{t+1})';
     const RN = cen ? `\\left[${n4(1 - d)}+${n4(a)}${K1}^{${n4(a - 1)}}\\right]` : '(1+r_{t+1})';
-    const rhs = mill ? `\\dfrac{\\beta${R}}{1+n}` : `\\beta${R}`;
-    const rhsN = mill ? `\\dfrac{${n4(s.beta)}${RN}}{${n4(1 + nn)}}` : `${n4(s.beta)}${RN}`;
+    const rhs = mill && N.hasN ? `\\dfrac{\\beta${R}}{1+n}` : `\\beta${R}`;
+    const rhsN = mill && N.hasN ? `\\dfrac{${n4(s.beta)}${RN}}{${n4(1 + nn)}}` : `${n4(s.beta)}${RN}`;
     if (ut === 'cara') {
-      euler = `e^{\\theta(c_{t+1}-c_t)}=${rhs}`;
-      eulerN = `e^{${n4(s.theta)}(c_{t+1}-c_t)}=${rhsN}`;
+      euler = `e^{\\theta(${c}_{t+1}-${c}_t)}=${rhs}`;
+      eulerN = `e^{${n4(s.theta)}(${c}_{t+1}-${c}_t)}=${rhsN}`;
     } else {
       const ratio = tp ? `\\dfrac{(1+g)${c}_{t+1}}{${c}_t}` : `\\dfrac{${c}_{t+1}}{${c}_t}`;
       const ratioN = tp ? `\\dfrac{${n4(1 + g)}${c}_{t+1}}{${c}_t}` : ratio;
@@ -523,9 +549,9 @@ export function formulas(s) {
     }
   } else {
     const kt = `${k}_t`;
-    const nTerm = mill ? '-n' : '';
+    const nTerm = mill && N.hasN ? '-n' : '';
     const gTerm = ut === 'cara' ? '' : (tp ? (ut === 'log' ? '-g' : '-\\sigma g') : '');
-    const lhs = ut === 'cara' ? '\\dot c_t' : `\\dfrac{\\dot{${c}}_t}{${c}_t}`;
+    const lhs = ut === 'cara' ? `\\dot{${c}}_t` : `\\dfrac{\\dot{${c}}_t}{${c}_t}`;
     const den = ut === 'cara' ? '\\theta' : '\\sigma';
     const num = cen ? `\\alpha ${kt}^{\\alpha-1}-\\delta-\\rho${nTerm}${gTerm}` : `r_t-\\rho${nTerm}${gTerm}`;
     const cst = s.rho + (mill ? nn : 0) + (ut === 'cara' ? 0 : sig * g);
@@ -534,12 +560,12 @@ export function formulas(s) {
     eulerN = ut === 'log' ? `${lhs}=${numN}` : `${lhs}=\\dfrac{${numN}}{${n4(ut === 'cara' ? s.theta : sig)}}`;
   }
 
-  const kt = `${k}_t`;
+  const kt = `${k}_t`, rg = ['r_t', N.hasN && 'n', N.hasG && 'g'].filter(Boolean).join('-');
   if (cen) {
     fs.system.push({ label: 'Уравнение Эйлера', tex: euler, num: eulerN });
     fs.system.push(D
       ? { label: 'Ресурсное ограничение', tex: `${growthD}${k}_{t+1}=(1-\\delta)${kt}+${kt}^{\\alpha}-${c}_t`,
-        num: `${n4((1 + nn) * (1 + g))}${k}_{t+1}=${n4(1 - d)}${kt}+${kt}^{${n4(a)}}-${c}_t` }
+        num: `${growthD ? n4((1 + nn) * (1 + g)) : ''}${k}_{t+1}=${n4(1 - d)}${kt}+${kt}^{${n4(a)}}-${c}_t` }
       : { label: 'Ресурсное ограничение', tex: `\\dot{${k}}_t=${kt}^{\\alpha}-${c}_t-${growthC}${kt}`,
         num: `\\dot{${k}}_t=${kt}^{${n4(a)}}-${c}_t-${n4(nn + g + d)}${kt}` });
   } else {
@@ -547,9 +573,9 @@ export function formulas(s) {
     fs.system.push({ label: 'Уравнение Эйлера (домохозяйства)', tex: euler, num: eulerN });
     fs.system.push(D
       ? { label: 'Бюджетное ограничение (домохозяйства)', tex: `${growthD}${k}_{t+1}=(1+r_t)${kt}+${w}_t+${pi}_t-${c}_t`,
-        num: `${n4((1 + nn) * (1 + g))}${k}_{t+1}=(1+r_t)${kt}+${w}_t+${pi}_t-${c}_t` }
-      : { label: 'Бюджетное ограничение (домохозяйства)', tex: `\\dot{${k}}_t=(r_t-${tp ? 'n-g' : 'n'})${kt}+${w}_t+${pi}_t-${c}_t`,
-        num: `\\dot{${k}}_t=(r_t${pm(-(nn + g))})${kt}+${w}_t+${pi}_t-${c}_t` });
+        num: `${growthD ? n4((1 + nn) * (1 + g)) : ''}${k}_{t+1}=(1+r_t)${kt}+${w}_t+${pi}_t-${c}_t` }
+      : { label: 'Бюджетное ограничение (домохозяйства)', tex: `\\dot{${k}}_t=${rg.includes('-') ? `(${rg})` : rg}${kt}+${w}_t+${pi}_t-${c}_t`,
+        num: `\\dot{${k}}_t=${rg.includes('-') ? `(r_t${pm(-(nn + g))})` : 'r_t'}${kt}+${w}_t+${pi}_t-${c}_t` });
     fs.system.push({ label: 'Спрос на капитал (фирмы)', tex: `r_t=\\alpha ${kt}^{\\alpha-1}-\\delta`, num: `r_t=${n4(a)}${kt}^{${n4(a - 1)}}${pm(-d)}` });
     fs.system.push({ label: 'Спрос на труд (фирмы)', tex: `${w}_t=(1-\\alpha)${kt}^{\\alpha}`, num: `${w}_t=${n4(1 - a)}${kt}^{${n4(a)}}` });
     fs.system.push({ label: 'Прибыль фирм (CRS)', tex: `${pi}_t=${kt}^{\\alpha}-(r_t+\\delta)${kt}-${w}_t=0`,
@@ -581,29 +607,29 @@ export function formulas(s) {
 
 // Траектория сбалансированного роста: одна таблица «величина — смысл — формула — значение»
 export function steadyTable(s, res) {
+  s = noN(s);
   const tp = s.variant === 'tp';
   const cen = s.version === 'centralized';
   const D = s.time === 'discrete';
   const mill = s.objective !== 'bentham';
   const ut = s.utility;
-  const e = tp ? 'на эфф. работника' : 'на работника';
-  const tl = (v) => (tp ? `\\tilde ${v}` : v);
+  const N = nm(s), e = N.e, tl = N.v;
   const [k, y, i, c] = ['k', 'y', 'i', 'c'].map((v) => `${tl(v)}^*`);
   const RS = cen ? 'F^{\\prime}_K-\\delta' : 'r^*';
   const gS = tp && ut !== 'cara' ? (ut === 'log' ? '(1+g)' : '(1+g)^{\\sigma}') : '';
   let rTex;
   if (D) {
-    const numer = mill ? (gS ? `(1+n)${gS}` : '1+n') : gS || '1';
+    const numer = mill && N.hasN ? (gS ? `(1+n)${gS}` : '1+n') : gS || '1';
     rTex = `\\dfrac{${numer}}{\\beta}-1`;
-  } else rTex = `\\rho${mill ? '+n' : ''}${gS ? (ut === 'log' ? '+g' : '+\\sigma g') : ''}`;
-  const depTex = D ? (tp ? '\\big[(1+n)(1+g)-1+\\delta\\big]' : '(n+\\delta)') : (tp ? '(n+g+\\delta)' : '(n+\\delta)');
+  } else rTex = `\\rho${mill && N.hasN ? '+n' : ''}${gS ? (ut === 'log' ? '+g' : '+\\sigma g') : ''}`;
+  const depTex = N.dep;
   const rows = [
-    { sym: k, name: `капиталовооружённость${tp ? ' на эфф. работника' : ''}`, key: 'k',
+    { sym: k, name: N.kName, key: 'k',
       tex: `\\left(\\dfrac{\\alpha}{${cen ? 'F^{\\prime}_K' : 'r^*+\\delta'}}\\right)^{\\frac{1}{1-\\alpha}}` },
-    { sym: y, name: `выпуск ${e}`, key: 'y', tex: `\\left(${k}\\right)^{\\alpha}` },
-    { sym: i, name: `инвестиции ${e}`, key: 'i', tex: `${depTex}${k}` },
-    { sym: c, name: `потребление ${e}`, key: 'c', tex: `${y}-${i}` },
-    { sym: cen ? (tp ? '\\tilde F^{\\prime}_L' : 'F^{\\prime}_L') : `${tl('w')}^*`, name: cen ? 'предельный продукт труда' : 'зарплата', key: 'w',
+    { sym: y, name: `выпуск${e}`, key: 'y', tex: `\\left(${k}\\right)^{\\alpha}` },
+    { sym: i, name: `инвестиции${e}`, key: 'i', tex: `${depTex}${k}` },
+    { sym: c, name: `потребление${e}`, key: 'c', tex: `${y}-${i}` },
+    { sym: cen ? (tp ? '\\tilde F^{\\prime}_L' : 'F^{\\prime}_L') : `${N.w}^*`, name: cen ? 'предельный продукт труда' : 'зарплата', key: 'w',
       tex: `(1-\\alpha)${y}` },
     { sym: RS, name: cen ? 'отдача от капитала' : 'ставка процента', key: 'r', pct: true, tex: rTex },
     { sym: 's^*', name: 'норма сбережения', key: 's', pct: true, tex: `\\dfrac{${i}}{${y}}` },
@@ -656,8 +682,7 @@ function saddleLine(s, kLo, kHi) {
 
 // подписи локусов: Δk̃_{t+1} = 0 и Δc̃_{t+1} = 0 (в непрерывном времени — производные)
 function locusLabels(s) {
-  const tp = s.variant === 'tp', D = s.time === 'discrete';
-  const kS = tp ? '\\tilde k' : 'k', cS = tp ? '\\tilde c' : 'c';
+  const D = s.time === 'discrete', kS = nm(s).v('k'), cS = nm(s).v('c');
   return { kS, cS, lk: D ? `\\Delta ${kS}_{t+1}=0` : `\\dot{${kS}}_t=0`, lc: D ? `\\Delta ${cS}_{t+1}=0` : `\\dot{${cS}}_t=0` };
 }
 
@@ -694,6 +719,7 @@ function locusTop(s, xmax) {
 }
 
 export function extraBlocks(s, res) {
+  s = noN(s);
   return [{ ...convergenceBlock(s), inSS: true }, diagramBlock(s, res)];
 }
 
@@ -702,8 +728,7 @@ function convergenceBlock(s) {
   const g0 = tp ? s.g : 0, ss = ssOf(s);
   const r = pathFrom(s, s.k0, s.horizon, 0.02);
   const { kS, cS, lk, lc } = locusLabels(s);
-  const yS = tp ? '\\tilde y' : 'y', x = (v) => `${v}_t`;
-  const e = tp ? 'на эфф. работника' : 'на работника';
+  const M = nm(s), yS = M.v('y'), x = (v) => `${v}_t`, e = M.e;
   const color = tc('#3d8acb'), HL = tc('#7c62d8');
   const out = { k: [], y: [], c: [], gy: [] };
   if (r) {
@@ -738,10 +763,10 @@ function convergenceBlock(s) {
     sections: [
       { legend: [{ label: `траектория из $${kS}_0 = ${fmtTex(s.k0, 3)}$`, color }, { label: 'стационарное значение', color: tc('#7d7ca5'), dash: true }, { label: 'период полусходимости', color: HL, dots: true }],
         charts: [
-          mk(`Капиталовооружённость${tp ? ' на эфф. работника' : ''}`, x(kS), 'k', ss.k, ''),
-          mk(`Выпуск ${e}`, x(yS), 'y', ss.y, ''),
-          mk(`Потребление ${e}`, x(cS), 'c', ss.c, ''),
-          mk('Темп роста выпуска на работника', 'g_{y,t}', 'gy', 100 * g0, '%'),
+          mk(M.kName[0].toUpperCase() + M.kName.slice(1), x(kS), 'k', ss.k, ''),
+          mk(`Выпуск${e}`, x(yS), 'y', ss.y, ''),
+          mk(`Потребление${e}`, x(cS), 'c', ss.c, ''),
+          M.mode === 'agg' ? mk('Темп роста выпуска', 'g_{Y,t}', 'gy', 100 * g0, '%') : mk('Темп роста выпуска на работника', 'g_{y,t}', 'gy', 100 * g0, '%'),
         ] },
       { subtitle: 'Основная диаграмма модели', diagram: true,
         legend: [{ label: `$${lk}$`, color: PC.dk }, { label: `$${lc}$`, color: PC.dc }, { label: 'седловая траектория', color: PC.saddle },
@@ -754,18 +779,20 @@ function convergenceBlock(s) {
 
 // Блок ТСР: величины на работника — теоретическая ТСР и путь из k̃0 к ней
 export function ssCharts(s, res, scale = 'log') {
+  s = noN(s);
   const disc = s.time === 'discrete';
   const r = pathFrom(s, s.k0, s.horizon, 0.02);
   const pick = (src, key) => (r ? r.t.map((t, j) => [t, src[key][j]]) : []);
   const color = tc('#3d8acb'), BG = tc('#7d7ca5');
-  const k0 = `${s.variant === 'tp' ? '\\tilde k' : 'k'}_0`;
+  const M = nm(s), agg = M.mode === 'agg', k0 = `${M.v('k')}_0`, cen = s.version === 'centralized';
   const mk = (title, sym, key) => ({ title, sym, unit: '',
     series: [{ label: 'ТСР', data: pick(r?.baseLevels ?? {}, key), color: BG, width: 2, dash: [6, 4] }, { label: `$${sym}$`, data: pick(r?.levels ?? {}, key), color, width: 2.6 }],
     opts: { xLabel: 't', xmin: 0, xmax: s.horizon, ymin: scale === 'log' ? undefined : 0, log: scale === 'log', discrete: disc, marksOnAxis: true } });
   return {
     scaleToggle: true,
     legend: [{ label: 'ТСР', color: BG, dash: true }, { label: `путь из $${k0}$`, color }],
-    charts: [mk('Капиталовооружённость', 'k_t', 'k'), mk('Выпуск на работника', 'y_t', 'y'), mk('Потребление на работника', 'c_t', 'c'), mk(s.version === 'centralized' ? 'Предельный продукт труда' : 'Зарплата', s.version === 'centralized' ? 'F^{\\prime}_L' : 'w_t', 'w')],
+    charts: agg ? [mk('Капитал', 'K_t', 'k'), mk('Выпуск', 'Y_t', 'y'), mk('Потребление', 'C_t', 'c'), mk(cen ? 'Предельный продукт труда' : 'Зарплата', cen ? 'F^{\\prime}_L' : 'w_t', 'w')]
+      : [mk('Капиталовооружённость', 'k_t', 'k'), mk('Выпуск на работника', 'y_t', 'y'), mk('Потребление на работника', 'c_t', 'c'), mk(cen ? 'Предельный продукт труда' : 'Зарплата', cen ? 'F^{\\prime}_L' : 'w_t', 'w')],
   };
 }
 

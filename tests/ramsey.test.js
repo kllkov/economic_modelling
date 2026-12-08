@@ -1,4 +1,4 @@
-import { solve, defaults, extraBlocks, ssCharts, steadyTable, formulas } from '../site/assets/js/models/ramsey.js';
+import { solve, defaults, extraBlocks, ssCharts, steadyTable, formulas, chartSpecs, normalize } from '../site/assets/js/models/ramsey.js';
 import assert from 'node:assert/strict';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
@@ -26,7 +26,7 @@ near(r.levels.r[0], 13.0, 0.1, 'r0 %');
 // 4. Все комбинации решаются
 const combos = [];
 for (const time of ['discrete', 'continuous'])
-  for (const variant of ['base', 'tp'])
+  for (const variant of ['base', 'tp']) for (const trendN of [true, false])
     for (const utility of ['crra', 'log', 'cara'])
       for (const shockTarget of ['tfp', 'k', 'n', time === 'discrete' ? 'beta' : 'rho', 'sigma', 'theta', 'delta'])
         for (const shockTiming of ['unexpected', 'expected'])
@@ -36,8 +36,9 @@ for (const time of ['discrete', 'continuous'])
             if (shockTarget === 'tfp' && variant !== 'tp') continue;
             if ((shockTarget === 'sigma' || shockTarget === 'theta') && (shockTiming === 'expected' || shockPersistence === 'temporary')) continue;
             if (shockTarget === 'theta' && utility !== 'cara') continue;
+            if (shockTarget === 'n' && !trendN) continue;
             const sizes = { tfp: 10, k: -20, n: 0.01, beta: 0.01, rho: -0.01, sigma: 1, theta: 0.5, delta: 0.02 };
-            const o = { time, variant, utility, shockTarget, shockTiming, shockPersistence, shockSize: sizes[shockTarget],
+            const o = { time, variant, trendN, utility, shockTarget, shockTiming, shockPersistence, shockSize: sizes[shockTarget],
                         rho: 0.04, beta: 0.96, n: 0.01, objective: combos.length % 2 ? 'mill' : 'bentham' };
             const res = run(o);
             combos.push([JSON.stringify(o), res.ok, res.ms, res.ok ? '' : res.errors.join(';')]);
@@ -166,5 +167,28 @@ for (const objective of ['mill', 'bentham']) for (const utility of ['crra', 'log
   const x = run({ ...base, shockTarget: 'g', shockSize: 0.01, tHat: 10, shockPersistence: 'permanent' });
   near(x.irf.E[9 * m], 0, 1e-9, 'E_t до t̂ без изменений');
   assert.ok(x.irf.E.at(-1) > 20 && x.irf.E.at(-1) < 70, 'E_t уходит от старого тренда вверх');
+}
+// 15. Без роста населения (trendN = false): то же, что n = 0 (Милль = Бентам); без трендов K* = (α/(1/β − 1 + δ))^{1/(1−α)};
+//     шоки n и L недоступны; галочка ТП синхронизирована с variant
+for (const time of ['discrete', 'continuous']) for (const variant of ['base', 'tp']) for (const objective of ['mill', 'bentham']) {
+  const o = { time, variant, objective, rho: 0.04, shockTarget: 'k', shockSize: -20, tHat: 5, horizon: 60 };
+  const a = run({ ...o, trendN: false, n: 0.03 }), b = run({ ...o, trendN: true, n: 0, objective: 'mill' });
+  assert.ok(a.ok && b.ok);
+  for (const v of ['k', 'c', 'y', 'r']) a.levels[v].forEach((x, i) => near(x, b.levels[v][i], 1e-10, `trendN=false ≡ n=0 (${v}, ${time}, ${variant}, ${objective})`));
+  near(a.levels.L.at(-1), 1, 1e-12, 'L_t = 1');
+  if (variant === 'base' && time === 'discrete') near(a.ss0.k, Math.pow(0.3 / (1 / 0.96 - 1 + 0.1), 1 / 0.7), 1e-10, 'K* без трендов');
+  for (const shockTarget of ['n', 'L']) assert.ok(!solve({ ...defaults, time, variant, trendN: false, shockTarget }).ok, `шок ${shockTarget} без роста населения запрещён`);
+}
+{
+  const st = { ...defaults, shockTarget: 'L', trendN: false };
+  normalize(st, 'trendN');
+  assert.equal(st.shockTarget, 'k', 'при выключении роста населения шок L заменяется');
+  const u = { ...defaults, trendG: false }; normalize(u, 'trendG'); assert.equal(u.variant, 'base', 'галочка ТП выключает variant');
+  const w = { ...defaults, variant: 'base' }; normalize(w); assert.equal(w.trendG, false, 'старая ссылка variant=base: галочка ТП снята');
+  const agg = { ...defaults, variant: 'base', trendN: false };
+  assert.ok(chartSpecs(agg).every((sp) => !sp.aggSym), 'без трендов переключатель единиц не нужен');
+  assert.equal(chartSpecs(agg).find((sp) => sp.id === 'k').sym, 'K_t', 'без трендов — агрегаты');
+  const ra = solve(agg); extraBlocks(agg, ra); ssCharts(agg, ra);
+  assert.equal(steadyTable(agg, ra)[0].sym, 'K^*');
 }
 console.log('Все проверки пройдены');
