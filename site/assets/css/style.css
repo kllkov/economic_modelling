@@ -171,7 +171,7 @@ a.chip:hover { background: var(--lilac-100); border-color: var(--lilac-200); }
 .plan h3 .num { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--lilac-50); color: var(--lilac-600); font-family: var(--font); font-weight: 800; }
 .plan.macro h3 .num { background: var(--teal-50); color: var(--teal-600); }
 .plan { counter-reset: n -1; }   /* нумерация сквозная: неделя 0 — введение */
-.plan.macro { counter-reset: n 8; }
+.plan.macro { counter-reset: n 7; }   /* блок 2 продолжает нумерацию: начинается с недели 08 (метод Лагранжа) */
 .plan ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
 .plan-sub + .plan-sub { margin-top: 14px; }
 .plan-sub h4 { margin: 0 0 4px; padding: 5px 12px; border-radius: 10px; background: var(--lilac-50); color: var(--lilac-600); font-size: 12px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
