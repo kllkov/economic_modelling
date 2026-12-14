@@ -215,8 +215,9 @@ function control(c) {
         disabled: it.disabled || undefined, onclick: () => set(it.id, !state[it.id]) }, rich(it.l)))));
   } else if (c.type === 'checks') {
     // галочки: каждая — отдельный логический ключ состояния; minOne — последнюю отмеченную снять нельзя;
-    // dropdown — список галочек в выпадающем меню
+    // dropdown — список галочек в выпадающем меню; disabled(state) — весь список неактивен (серый)
     wrap.append(rich(label, 'div', { class: 'lbl' }));
+    const off = !!val(c.disabled, state);
     const on = c.items.filter((it) => state[it.id]);
     const box = (it) => el('label', { class: 'chk' },
       el('input', { type: 'checkbox', checked: state[it.id] || undefined,
@@ -227,7 +228,7 @@ function control(c) {
       const menu = el('div', { class: 'dd-menu dd-checks' }, c.items.map(box));
       menu.addEventListener('click', (e) => e.stopPropagation());
       const dd = el('div', { class: 'dd' },
-        el('button', { type: 'button', class: 'dd-btn', id,
+        el('button', { type: 'button', class: 'dd-btn', id, disabled: off || undefined,
           onclick: (e) => { e.stopPropagation(); const open = dd.classList.contains('open'); closeDropdowns(); if (!open) dd.classList.add('open'); } },
           rich(on.map((it) => it.l).join(' + ') || c.emptyLabel || '—'), el('span', { class: 'dd-chev', 'aria-hidden': 'true' }, '▾')),
         menu);

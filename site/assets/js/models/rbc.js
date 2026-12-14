@@ -7,12 +7,15 @@
 // Множитель (1+n)(1+g) записан точно (в лекции — приближение 1 + n + g).
 // Лог-отклонения — со шляпкой: X̂_t = ln X_t − ln X^*; ставка — отклонение в уровнях Δr_t (п. п.).
 // Два способа решения: лог-линейное (как в лекции) и нелинейное (точное, совершенное предвидение).
-// Государство (галочка): госрасходы G_t, паушальные и/или подоходные налоги, долг; только лог-линейный solver (rbc_gov.js).
+// Государство (кнопка): госрасходы G_t, паушальные и/или подоходные налоги, долг; только лог-линейный solver (rbc_gov.js).
+// Центральный банк (кнопка, взаимоисключающая с государством): деньги в полезности, денежное правило или правило Тейлора;
+// только лог-линейный solver, децентрализованная версия, без трендов (rbc_cb.js).
 // В подписях интерфейса фрагменты между $…$ рендерятся KaTeX.
 
 import { halfLife, tc } from '../charts.js';
 import { newtonTridiagonal } from '../solver.js';
 import { govSteady, govLinPath } from './rbc_gov.js';
+import { cbSteady, cbLinPath } from './rbc_cb.js';
 
 // ───────────────────────────── Настройки ─────────────────────────────
 
@@ -30,14 +33,22 @@ const SHOCK_TARGETS = {
   delta: { label: 'Выбытие капитала $\\delta$', kind: 'param', sym: '\\delta', unit: 'Δ', def: 0.005, step: 0.001 },
   n:     { label: 'Темп роста населения $n$', kind: 'param', sym: 'n', unit: 'Δ', def: 0.002, step: 0.001, trend: 'hasN' },
   g:     { label: 'Темп роста технологии $g$', kind: 'param', sym: 'g', unit: 'Δ', def: 0.002, step: 0.001, trend: 'hasG' },
+  // центральный банк: денежный шок (временный — импульс ε_μ, перманентный — сдвиг μ*), шок правила Тейлора v, сдвиг цели π*
+  mu:    { label: 'Темп роста денег $\\mu_t$', kind: 'cb', unit: 'Δ', def: 0.01, step: 0.0025, rule: 'money' },
+  v:     { label: 'Шок правила Тейлора $v_t$', kind: 'cb', unit: 'Δ', def: 0.0025, step: 0.0025, rule: 'taylor' },
+  piT:   { label: 'Цель по инфляции $\\pi^*$', kind: 'cb', unit: 'Δ', def: 0.0025, step: 0.0025, rule: 'taylor' },
 };
 const PAR_TITLE = { beta: 'Дисконт-фактор', chi: 'Обратная эластичность Фриша', delta: 'Выбытие капитала', n: 'Темп роста населения', g: 'Темп роста технологии' };
 const isPar = (s) => SHOCK_TARGETS[s.shockTarget]?.kind === 'param';
 // шок госрасходов или налогов: временный — импульс ε в процессе, перманентный — сдвиг цели (G*, ω, τ^k, τ^n)
 const isGov = (s) => SHOCK_TARGETS[s.shockTarget]?.kind === 'gov';
-const hasPersist = (s) => isPar(s) || isGov(s);
-// задачи центрального планировщика нет при подоходных налогах или без паушальных налогов
-const noPlanner = (s) => s.gov && (s.distort || !s.lump);
+const isCB = (s) => SHOCK_TARGETS[s.shockTarget]?.kind === 'cb';
+// длительность выбирается у шоков параметров, государства и темпа роста денег; шок v — всегда временный, сдвиг π* — перманентный
+const hasPersist = (s) => isPar(s) || isGov(s) || s.shockTarget === 'mu';
+// шок сдвигает стационар
+const isPerm = (s) => s.shockPersistence === 'permanent' && (hasPersist(s) || s.shockTarget === 'piT');
+// задачи центрального планировщика нет при подоходных налогах, без паушальных налогов и с центральным банком
+const noPlanner = (s) => (s.gov && (s.distort || !s.lump)) || s.cb;
 // полезность с логарифмом досуга: θ — вес досуга, χ нет
 const isLeis = (s) => s.utility === 'leis';
 const thetaTitle = (s) => (isLeis(s) ? 'Вес досуга' : 'Тягость труда');
@@ -52,6 +63,8 @@ export const defaults = {
   // государство (калибровка лекции «Правительство в модели RBC»); Gss — так, чтобы G*/Y* = 0.1424 без подоходных налогов
   gov: false, gProc: 'level', lump: true, distort: false,
   Gss: 0, omega: 0.1424, tauK: 0.1, tauN: 0.2, DY: 2.4, gamma: 0.025, rhoG: 0.95, rhoK: 0.9, rhoN: 0.9,
+  // центральный банк (калибровка лекции «Моделирование центрального банка»); ставки и темпы — за квартал
+  cb: false, rule: 'taylor', sigma: 1, b: 0.1, muS: 0.005, piS: 0.005, phiPi: 1.5, phiY: 0, rhoMu: 0.9, rhoV: 0.5,
 };
 
 // тренды: hasN — рост населения, hasG — трудосберегающий ТП
@@ -60,28 +73,34 @@ const trends = (s) => ({ hasN: s.variant === 'n' || s.variant === 'both', hasG: 
 const gSym = (s) => (trends(s).hasG ? '\\tilde G' : trends(s).hasN ? 'g' : 'G');
 
 const shockTargetsFor = (s) => Object.entries(SHOCK_TARGETS).filter(([v, d]) => !(isLeis(s) && v === 'chi') && (!d.trend || trends(s)[d.trend])
-  && (d.kind !== 'gov' || (s.gov && (!d.distort || s.distort))))
+  && (d.kind !== 'gov' || (s.gov && (!d.distort || s.distort))) && (d.kind !== 'cb' || (s.cb && d.rule === s.rule)))
   .map(([v, d]) => ({ v, l: v === 'theta' ? `${thetaTitle(s)} $\\theta$` : d.label }));
 
 export const controls = [
   { section: 'Модель' },
   { id: 'version', type: 'segmented',
     options: (s) => [{ v: 'centralized', l: 'Централизованная', disabled: noPlanner(s) }, { v: 'decentralized', l: 'Децентрализованная' }] },
-  // агенты-политики: правительство включается кнопкой, центральный банк — позже
-  { id: 'agents', type: 'toggles', items: [{ id: 'gov', l: 'Правительство' }, { id: 'cb', l: 'Центральный банк', disabled: true }] },
-  { id: 'trends', label: 'Тренды', type: 'checks', dropdown: true, emptyLabel: 'Нет', items: [{ id: 'trendG', l: 'Трудосберегающий ТП' }, { id: 'trendN', l: 'Рост населения' }] },
+  // агенты-политики: правительство и центральный банк (пока взаимоисключающие)
+  { id: 'agents', type: 'toggles', items: [{ id: 'gov', l: 'Правительство' }, { id: 'cb', l: 'Центральный банк' }] },
+  // с центральным банком трендов нет: список неактивен
+  { id: 'trends', label: 'Тренды', type: 'checks', dropdown: true, emptyLabel: 'Нет', disabled: (s) => s.cb,
+    items: [{ id: 'trendG', l: 'Трудосберегающий ТП' }, { id: 'trendN', l: 'Рост населения' }] },
   { id: 'method', label: 'Solver', type: 'segmented',
-    options: (s) => [{ v: 'linear', l: 'Лог-линейный' }, { v: 'nonlinear', l: 'Нелинейный', disabled: !!s.gov }] },
+    options: (s) => [{ v: 'linear', l: 'Лог-линейный' }, { v: 'nonlinear', l: 'Нелинейный', disabled: !!(s.gov || s.cb) }] },
 
   { section: 'Функции' },
+  // с центральным банком — только деньги в полезности (как в лекции)
   { id: 'utility', label: 'Полезность домохозяйств', type: 'select', rich: true,
-    options: [{ v: 'log', l: '$\\ln C_t-\\theta\\frac{N_t^{1+\\chi}}{1+\\chi}$' }, { v: 'leis', l: '$\\ln C_t+\\theta\\ln(1-N_t)$' }] },
+    options: (s) => (s.cb ? [{ v: 'money', l: '$\\frac{(C_tm_t^{b})^{1-\\sigma}}{1-\\sigma}-\\theta\\frac{N_t^{1+\\chi}}{1+\\chi}$' }]
+      : [{ v: 'log', l: '$\\ln C_t-\\theta\\frac{N_t^{1+\\chi}}{1+\\chi}$' }, { v: 'leis', l: '$\\ln C_t+\\theta\\ln(1-N_t)$' }]) },
   { id: 'production', label: 'Производственная функция', type: 'select',
     options: [{ v: 'cd', l: 'Кобб-Дуглас' }] },
   { id: 'gProc', label: 'Процесс для госрасходов', type: 'select', rich: true, show: (s) => s.gov,
     options: [{ v: 'level', l: '$G^*$' }, { v: 'share', l: '$\\omega^*=G/Y$' }] },
   { id: 'budget', label: 'Бюджетное ограничение правительства', type: 'checks', dropdown: true, minOne: true, show: (s) => s.gov,
     items: [{ id: 'lump', l: 'Паушальные налоги' }, { id: 'distort', l: 'Подоходные налоги на труд и капитал' }] },
+  { id: 'rule', label: 'Правило ЦБ', type: 'select', show: (s) => s.cb,
+    options: [{ v: 'taylor', l: 'Правило Тейлора' }, { v: 'money', l: 'Денежное правило' }] },
 
   { section: 'Параметры' },
   { id: 'alpha', label: '$\\alpha$ — доля капитала', type: 'number', min: 0.01, max: 0.99, step: 0.01 },
@@ -89,7 +108,17 @@ export const controls = [
   { id: 'delta', label: '$\\delta$ — выбытие капитала', type: 'number', min: 0, max: 1, step: 0.005 },
   { id: 'theta', label: (s) => `$\\theta$ — ${thetaTitle(s).toLowerCase()}`, type: 'number', min: 0.01, max: 100, step: 0.5 },
   { id: 'chi', label: '$\\chi$ — обратная эластичность Фриша', type: 'number', min: 0.01, max: 20, step: 0.1, show: (s) => !isLeis(s) },
-  { id: 'rho', label: '$\\rho$ — персистентность технологии', type: 'number', slider: true, min: 0, max: 0.999, step: 0.001 },
+  { id: 'rho', label: '$\\rho_a$ — персистентность технологии', type: 'number', slider: true, min: 0, max: 0.999, step: 0.001 },
+  { id: 'sigma', label: '$\\sigma$ — неприятие риска', type: 'number', min: 0.1, max: 10, step: 0.1, show: (s) => s.cb },
+  { id: 'b', label: '$b$ — вес реальных остатков в полезности', type: 'number', min: 0.001, max: 10, step: 0.01, show: (s) => s.cb },
+  { id: 'muS', label: '$\\mu^*$ — темп роста денежной массы', type: 'number', min: -0.009, max: 0.5, step: 0.001, show: (s) => s.cb && s.rule === 'money' },
+  { id: 'piS', label: '$\\pi^*$ — цель по инфляции', type: 'number', min: -0.009, max: 0.5, step: 0.001, show: (s) => s.cb && s.rule === 'taylor' },
+  { id: 'phiPi', label: '$\\phi_\\pi$ — реакция ставки на инфляцию', type: 'number', min: 0, max: 10, step: 0.05, show: (s) => s.cb && s.rule === 'taylor' },
+  { id: 'phiY', label: '$\\phi_y$ — реакция ставки на выпуск', type: 'number', min: -5, max: 5, step: 0.05, show: (s) => s.cb && s.rule === 'taylor' },
+  { id: 'rhoMu', label: '$\\rho_\\mu$ — персистентность темпа роста денег', type: 'number', slider: true, min: 0, max: 0.999, step: 0.001,
+    show: (s) => s.cb && s.rule === 'money' },
+  { id: 'rhoV', label: '$\\rho_v$ — персистентность шока правила', type: 'number', slider: true, min: 0, max: 0.999, step: 0.001,
+    show: (s) => s.cb && s.rule === 'taylor' },
   { id: 'Gss', label: (s) => `$${gSym(s)}^*$ — госрасходы в стационаре`, type: 'number', min: 0.0001, max: 1000, step: 0.01,
     show: (s) => s.gov && s.lump && s.gProc === 'level' },
   { id: 'omega', label: '$\\omega$ — доля госрасходов в выпуске', type: 'number', min: 0.0001, max: 0.95, step: 0.01,
@@ -111,7 +140,7 @@ export const controls = [
 
   { section: 'Шок' },
   { id: 'shockTarget', label: 'На что шок', type: 'select', rich: true, options: shockTargetsFor,
-    groupLabel: (v) => ({ param: 'параметры', gov: 'государство' }[SHOCK_TARGETS[v]?.kind] ?? 'state-переменные') },
+    groupLabel: (v) => ({ param: 'параметры', gov: 'государство', cb: 'центральный банк' }[SHOCK_TARGETS[v]?.kind] ?? 'state-переменные') },
   { id: 'shockSize', label: (s) => (SHOCK_TARGETS[s.shockTarget]?.unit === '%' ? 'Величина, $\\Delta_{\\%}$' : 'Величина, $\\Delta$'),
     type: 'number', step: (s) => SHOCK_TARGETS[s.shockTarget]?.step ?? 0.5 },
   { id: 'tHat', label: 'Момент шока $\\hat t$', type: 'number', min: 0, max: 100, step: 1 },
@@ -132,20 +161,28 @@ export const controls = [
 ];
 
 export function normalize(s, changed) {
-  if (!['log', 'leis'].includes(s.utility)) s.utility = 'log';
+  for (const k of ['trendG', 'trendN', 'gov', 'lump', 'distort', 'cb']) s[k] = s[k] === true || s[k] === 'true';
+  // правительство и центральный банк пока взаимоисключающие
+  if (s.gov && s.cb) { if (changed === 'gov') s.cb = false; else s.gov = false; }
+  if (!['taylor', 'money'].includes(s.rule)) s.rule = 'taylor';
+  // с центральным банком — деньги в полезности и никаких трендов; без него — прежние функции полезности
+  if (s.cb) { s.utility = 'money'; s.trendG = s.trendN = false; s.variant = 'base'; }
+  else if (!['log', 'leis'].includes(s.utility)) s.utility = 'log';
   // у логарифма досуга θ — другой параметр (вес досуга): при θ = 1 часы в стационаре почти как при θ = 4, χ = 1
   if (changed === 'utility') s.theta = isLeis(s) ? 1 : defaults.theta;
   if (!['base', 'n', 'tp', 'both'].includes(s.variant)) s.variant = 'base';
   // тренды — две галочки; внутри модели — вариант base / n / tp / both
-  for (const k of ['trendG', 'trendN', 'gov', 'lump', 'distort']) s[k] = s[k] === true || s[k] === 'true';
   if (changed === 'trendG' || changed === 'trendN') s.variant = s.trendG && s.trendN ? 'both' : s.trendG ? 'tp' : s.trendN ? 'n' : 'base';
   else ({ hasG: s.trendG, hasN: s.trendN } = trends(s));
   // хотя бы один источник доходов правительства
   if (!s.lump && !s.distort) { if (changed === 'distort') s.lump = true; else s.distort = true; }
   if (!['level', 'share'].includes(s.gProc)) s.gProc = 'level';
-  if (s.gov) { s.method = 'linear'; if (noPlanner(s)) s.version = 'decentralized'; }
+  if (s.gov || s.cb) s.method = 'linear';
+  if (noPlanner(s)) s.version = 'decentralized';
   if (!shockTargetsFor(s).some((o) => o.v === s.shockTarget)) { s.shockTarget = 'tfp'; changed = 'shockTarget'; }
   if (changed === 'shockTarget') s.shockSize = SHOCK_TARGETS[s.shockTarget].def;
+  if (s.shockTarget === 'v') s.shockPersistence = 'temporary';
+  if (s.shockTarget === 'piT') s.shockPersistence = 'permanent';
   s.tHat = Math.max(0, Math.round(+s.tHat || 0));
   s.horizon = Math.max(10, Math.round(+s.horizon || 40));
   s.shockDur = Math.max(1, Math.round(+s.shockDur || 1));
@@ -155,10 +192,12 @@ export function normalize(s, changed) {
 
 // ───────────────────────────── Параметры во времени ─────────────────────────────
 
-// с государством: gm — множитель госрасходов (G* или ω), tk, tn — целевые ставки налогов
+// с государством: gm — множитель госрасходов (G* или ω), tk, tn — целевые ставки налогов;
+// с центральным банком: pis — стационарная инфляция (μ* при денежном правиле, цель π* при правиле Тейлора)
 const baseParams = (s) => {
   const { hasN, hasG } = trends(s);
   const p = { beta: s.beta, theta: s.theta, chi: s.chi, delta: s.delta, n: hasN ? s.n : 0, g: hasG ? s.g : 0 };
+  if (s.cb) return { ...p, pis: s.rule === 'money' ? s.muS : s.piS };
   return s.gov ? { ...p, gm: 1, tk: s.distort ? s.tauK : 0, tn: s.distort ? s.tauN : 0 } : p;
 };
 // профиль шока параметра через q периодов после t̂ (q ≥ 0)
@@ -175,6 +214,8 @@ const parAt = (s, q) => {
   else if (isGov(s) && s.shockPersistence === 'permanent' && q >= 0) {
     if (tg === 'G') p.gm *= 1 + s.shockSize / 100; else p[tg === 'tauK' ? 'tk' : 'tn'] += s.shockSize;
   }
+  // перманентный сдвиг μ* или цели π* с t̂
+  else if ((tg === 'mu' || tg === 'piT') && s.shockPersistence === 'permanent' && q >= 0) p.pis += s.shockSize;
   return p;
 };
 
@@ -183,6 +224,7 @@ const parAt = (s, q) => {
 // Стационар при параметрах par (на ТСР — в единицах на эффективного работника или на душу)
 export function steady(s, par = baseParams(s)) {
   if (s.gov) return govSteady(s, par, baseParams(s));
+  if (s.cb) return cbSteady(s, par);
   const a = s.alpha;
   const G = (1 + par.n) * (1 + par.g);   // темп роста агрегатов на ТСР
   const dep = G - 1 + par.delta;                              // i* = dep·k*
@@ -200,6 +242,8 @@ function checkParams(s, p, e, tag = '') {
   if (s.gov && !(p.tk >= 0 && p.tk < 1 && p.tn >= 0 && p.tn < 1)) e.push(`Ставки налогов $\\tau^k$ и $\\tau^n$ должны лежать в $[0,1)$${tag}.`);
   if (s.gov && !(p.gm > 0)) e.push(`Госрасходы должны оставаться положительными${tag}.`);
   if (!(p.beta > 0 && p.beta < 1)) e.push(`$\\beta$ должен лежать в $(0,1)$${tag}.`);
+  // спрос на деньги определён только при положительной номинальной ставке: i* = (1+π*)/β − 1 > 0
+  if (s.cb && p.beta > 0 && !((1 + p.pis) / p.beta - 1 > 1e-6)) e.push(`Номинальная ставка в стационаре должна быть положительной${tag}: нужно $${s.rule === 'money' ? '\\mu^*' : '\\pi^*'}>\\beta-1$.`);
   if (!(p.delta >= 0 && p.delta <= 1)) e.push(`$\\delta$ должна лежать в $[0,1]$${tag}.`);
   if (isLeis(s) ? !(p.theta > 0) : !(p.theta > 0) || !(p.chi > 0)) e.push(`${isLeis(s) ? '$\\theta$ должен быть положительным' : '$\\theta$ и $\\chi$ должны быть положительными'}${tag}.`);
 }
@@ -209,6 +253,7 @@ function checkSteady(s, p, e, tag = '') {
   else if (!(ss.cN > 0)) e.push(`Стационара нет${tag}: выпуска не хватает на восстановительные инвестиции.`);
   else if (s.gov && !(ss.gS > 0 && ss.c > 0 && ss.N > 0)) e.push(ss.gS > 0 ? `Стационара нет${tag}: госрасходы не оставляют места для потребления.`
     : `Стационара нет${tag}: при таких ставках налогов и долге госрасходы получаются неположительными ($\\omega^*=${fmtTex(ss.omega, 4)}$).`);
+  else if (s.cb && !(ss.ex > 0)) e.push(`Стационара нет${tag}: нужно $\\chi+\\sigma-b(1-\\sigma)>0$.`);
   else if (!(ss.N < 1)) e.push(`В стационаре${tag} часы упираются в потолок: $N^*=${fmtTex(ss.N, 3)}\\ge 1$. Увеличьте $\\theta$.`);
 }
 
@@ -231,10 +276,19 @@ function validate(s) {
       if (!(s.gamma > lim)) e.push(`Фискальное правило не останавливает рост долга: нужно $\\gamma>${Gv === 1 ? '' : `${fmtTex(Gv, 4)}`}(1/\\beta-1)=${fmtTex(lim, 4)}$.`);
     }
   }
-  if (isPar(s) || isGov(s)) checkParams(s, parAt(s, 0), e, ' (в том числе после шока)');
+  if (s.cb) {
+    const in01 = (x) => x >= 0 && x < 1;
+    if (!(s.sigma > 0)) e.push('$\\sigma$ должна быть положительной.');
+    if (!(s.b > 0)) e.push('Вес реальных остатков $b$ должен быть положительным.');
+    if (!in01(s.rhoMu) || !in01(s.rhoV)) e.push('Персистентности $\\rho_\\mu$ и $\\rho_v$ должны лежать в $[0,1)$.');
+    // принцип Тейлора: Δπ_{t+1} = βφ_πΔπ_t + …, единственное ограниченное решение — при βφ_π > 1
+    if (s.rule === 'taylor' && !(s.beta * s.phiPi > 1)) e.push(`Нарушен принцип Тейлора: нужно $\\phi_\\pi>1/\\beta=${fmtTex(1 / s.beta, 4)}$, иначе равновесий бесконечно много.`);
+    if (s.shockTarget === 'mu' && s.shockPersistence === 'temporary' && !(s.shockSize > -1)) e.push('Темп роста денег не может упасть ниже $-100\\%$.');
+  }
+  if (isPar(s) || isGov(s) || isCB(s)) checkParams(s, parAt(s, 0), e, ' (в том числе после шока)');
   if (e.length) return e;
   checkSteady(s, baseParams(s), e);
-  if (!e.length && hasPersist(s) && s.shockPersistence === 'permanent') checkSteady(s, parAt(s, 0), e, ' после шока');
+  if (!e.length && isPerm(s)) checkSteady(s, parAt(s, 0), e, ' после шока');
   return e;
 }
 
@@ -272,7 +326,7 @@ function mkPath(T) {
 // отклонения параметров для лог-линейной системы: β̂ = ln β_t − ln β, θ̂ = ln θ_t − ln θ, Δχ, Δδ
 // ĝ = ln G_t − ln G — отклонение темпа роста агрегатов ((1+n_t)(1+g_t))
 const devOf = (b, p) => ({ bh: Math.log(p.beta / b.beta), th: Math.log(p.theta / b.theta), dchi: p.chi - b.chi, dd: p.delta - b.delta,
-  gh: Math.log(((1 + p.n) * (1 + p.g)) / ((1 + b.n) * (1 + b.g))) });
+  gh: Math.log(((1 + p.n) * (1 + p.g)) / ((1 + b.n) * (1 + b.g))), dpis: (p.pis ?? 0) - (b.pis ?? 0) });
 
 // Лог-линейная система с отклонениями параметров: один шаг по времени
 function linStep(s, ss, kh, ah, ch, dv) {
@@ -433,14 +487,50 @@ function govPath(s, ss, T, init, pars, imp) {
   return P;
 }
 
+// ───────────────────────────── Центральный банк: лог-линейный путь ─────────────────────────────
+
+// Путь в уровнях (как mkPath, плюс pi, iN, mu, m, P̂, M̂, v) из k̂_0 при пути параметров pars, импульсах ε_μ (в t̂) и v_{t̂}.
+// Горизонт стековой системы длиннее на 300 периодов: номинальный блок смотрит вперёд.
+const CB_TAIL = 300;
+function cbPath(s, ss, T, init, pars, imp) {
+  const b = baseParams(s), Tg = T + CB_TAIL, money = s.rule === 'money';
+  const at = (q) => (pars ? pars[Math.min(q, pars.length - 1)] : b);
+  const ex = (q) => {
+    const dv = devOf(b, at(q));
+    return { A: init.a * Math.pow(s.rho, q), th: dv.th, dchi: dv.dchi, dd: dv.dd, bh: dv.bh,
+      dmu: money ? dv.dpis : 0, dmuPrev: money && q > 0 ? devOf(b, at(q - 1)).dpis : 0, dpi: money ? 0 : dv.dpis,
+      emu: q === 0 ? imp.mu : 0, v: imp.v * Math.pow(s.rhoV, q) };
+  };
+  const X = cbLinPath(s, ss, b, Tg, { k: init.k }, ex, !money && init.tgt);
+  if (!X) return null;
+  const P = mkPath(Tg), f = () => new Float64Array(Tg + 1);
+  Object.assign(P, { pi: f(), iN: f(), mu: f(), m: f(), Ph: f(), Mh: f(), v: f() });
+  for (let q = 0; q <= Tg; q++) {
+    fillLin(s, ss, P, q, X.kq[q], ex(q).A, X.c[q], { nh: X.N[q], yh: X.y[q], ih: X.inv[q], dr: X.r[q] });
+    P.w[q] = ss.w * Math.exp(X.w[q]);
+    P.pi[q] = ss.pi + X.pi[q]; P.iN[q] = ss.iN + X.i[q]; P.mu[q] = ss.mu + X.mu[q]; P.m[q] = ss.m * Math.exp(X.m[q]);
+    P.Ph[q] = X.P[q]; P.Mh[q] = X.M[q]; P.v[q] = ex(q).v;
+  }
+  P.hat = X;
+  return P;
+}
+
 // Путь из состояния (k_0, ln A_0) при пути параметров pars (null — параметры постоянны) выбранным методом.
 // Для нелинейного при неудаче — продолжение по величине отклонения.
 const memo = new Map();
 function pathFrom(s, k0, a0, T, pars = null, gx = { d0: 0, imp: null }) {
   const key = JSON.stringify([s.variant, s.method, s.utility, s.alpha, s.beta, s.delta, s.theta, s.chi, s.rho, s.n, s.g, k0, a0, T,
     pars && [s.shockTarget, s.shockSize, s.shockPersistence, s.tempMode, s.rhoS, s.shockDur],
-    s.gov && [s.gProc, s.lump, s.distort, s.Gss, s.omega, s.tauK, s.tauN, s.DY, s.gamma, s.rhoG, s.rhoK, s.rhoN, gx]]);
+    s.gov && [s.gProc, s.lump, s.distort, s.Gss, s.omega, s.tauK, s.tauN, s.DY, s.gamma, s.rhoG, s.rhoK, s.rhoN, gx],
+    s.cb && [s.rule, s.sigma, s.b, s.muS, s.piS, s.phiPi, s.phiY, s.rhoMu, s.rhoV, gx]]);
   if (memo.has(key)) return memo.get(key);
+  if (s.cb) {
+    const ss = steady(s), cx = gx.cb || { mu: 0, v: 0, tgt: false };
+    const P = cbPath(s, ss, T, { k: Math.log(k0 / ss.k), a: a0, tgt: cx.tgt }, pars, cx);
+    if (memo.size > 40) memo.clear();
+    memo.set(key, P);
+    return P;
+  }
   if (s.gov) {
     const ss = steady(s);
     const P = govPath(s, ss, T, { k: Math.log(k0 / ss.k), d: gx.d0, a: a0 }, pars, gx.imp || { g: 0, k: 0, n: 0 });
@@ -485,8 +575,8 @@ const VARS = ['c', 'k', 'y', 'i', 'w'];
 export function solve(s) {
   const errors = validate(s);
   if (errors.length) return { ok: false, errors };
-  const ss = steady(s), pol = s.gov ? null : policy(s, ss);
-  if (!s.gov && !pol) return { ok: false, errors: ['Не удалось найти седловую траекторию лог-линейной системы.'] };
+  const ss = steady(s), pol = s.gov || s.cb ? null : policy(s, ss);
+  if (!s.gov && !s.cb && !pol) return { ok: false, errors: ['Не удалось найти седловую траекторию лог-линейной системы.'] };
   const { hasN, hasG } = trends(s), H = s.horizon, tH = s.tHat, par = isPar(s), tg = s.shockTarget, gv = isGov(s);
   const permGov = gv && s.shockPersistence === 'permanent';
   const T = Math.max(H - tH, 0) + 150;
@@ -494,19 +584,24 @@ export function solve(s) {
   const phi = s.shockSize / 100, fl = tg === 'E' || tg === 'L' ? 1 + phi : 1;
   const k0 = tg === 'k' ? ss.k * (1 + phi) : ss.k / fl;
   const a0 = tg === 'tfp' ? s.shockSize / 100 : 0;
-  const pars = par || permGov ? Array.from({ length: T + 1 }, (_, q) => parAt(s, q)) : null;
+  const permCB = isCB(s) && s.shockPersistence === 'permanent';
+  const pars = par || permGov || permCB ? Array.from({ length: T + 1 }, (_, q) => parAt(s, q)) : null;
   // с государством: шоки E и L меняют долг на эффективного работника, временные шоки G и налогов — импульсы ε в t̂
   const gx = !s.gov ? undefined : {
     d0: !s.lump && (tg === 'E' || tg === 'L') ? ss.DY * (1 / fl - 1) : 0,
     imp: { g: gv && !permGov && tg === 'G' ? s.shockSize / 100 : 0, k: gv && !permGov && tg === 'tauK' ? s.shockSize : 0,
       n: gv && !permGov && tg === 'tauN' ? s.shockSize : 0 } };
-  const P = pathFrom(s, k0, a0, T, pars, gx);
-  if (!P) return { ok: false, errors: [s.gov ? 'Лог-линейная система с государством не решилась.' : 'Нелинейная система не решилась: шок слишком велик. Попробуйте лог-линейный solver или шок меньше.'] };
+  // с центральным банком: временный денежный шок — импульс ε_μ, шок правила — v в t̂; при перманентном шоке правило
+  // Тейлора отсчитывает отклонения от нового стационара
+  const cx = s.cb ? { cb: { mu: tg === 'mu' && !permCB ? s.shockSize : 0, v: tg === 'v' ? s.shockSize : 0, tgt: isPerm(s) } } : gx;
+  const P = pathFrom(s, k0, a0, T, pars, cx);
+  if (!P) return { ok: false, errors: [s.gov ? 'Лог-линейная система с государством не решилась.' : s.cb ? 'Лог-линейная система с центральным банком не решилась.' : 'Нелинейная система не решилась: шок слишком велик. Попробуйте лог-линейный solver или шок меньше.'] };
 
   const gE = hasG ? 1 + s.g : 1, gL = hasN ? 1 + s.n : 1;
   const t = [], irf = {}, levels = {}, baseLevels = {}, eff = {}, baseEff = {}, agg = {}, baseAgg = {};
   const vars = s.gov ? [...VARS, 'gS'] : VARS, aggV = s.gov ? ['c', 'k', 'y', 'i', 'gS'] : ['c', 'k', 'y', 'i'];
-  for (const v of [...vars, 'N', 'r', 'A', 'E', 'L', 'par', ...(s.gov ? ['R', 'tk', 'tn', 'd'] : [])]) { irf[v] = []; levels[v] = []; baseLevels[v] = []; }
+  const nom = s.cb ? ['pi', 'iN', 'mu', 'v', 'm', 'P', 'M'] : [];
+  for (const v of [...vars, 'N', 'r', 'A', 'E', 'L', 'par', ...(s.gov ? ['R', 'tk', 'tn', 'd'] : []), ...nom]) { irf[v] = []; levels[v] = []; baseLevels[v] = []; }
   for (const v of vars) { eff[v] = []; baseEff[v] = []; }
   for (const v of aggV) { agg[v] = []; baseAgg[v] = []; }
   let Nmax = 0, E = 1, L = 1;   // E_j, L_j: до t̂ — прежние тренды; шок темпа роста n или g меняет их приращения с t̂
@@ -537,13 +632,27 @@ export function solve(s) {
       for (const v of ['R', 'tk', 'tn']) { levels[v].push(100 * at(v)); baseLevels[v].push(100 * ss[v]); irf[v].push(100 * (at(v) - ss[v])); }
       if (!s.lump) { levels.d.push(100 * at('d')); baseLevels.d.push(100 * ss.DY); irf.d.push(100 * (at('d') - ss.DY)); }
     }
+    if (s.cb) {
+      // инфляция, ставка, темп роста денег и шок правила — в процентах (отклик в п. п.); m̂, P̂, M̂ — в процентах;
+      // уровни цен и денег — относительно исходной траектории (рост с темпом π*), P_0 = M_0/m* … — нормировка P = 1 в t = 0
+      const nq = (v, base) => (q < 0 ? base : P[v][q]);
+      for (const [v, key] of [['pi', 'pi'], ['iN', 'iN'], ['mu', 'mu']]) {
+        const x = nq(v, ss[key]); levels[v].push(100 * x); baseLevels[v].push(100 * ss[key]); irf[v].push(100 * (x - ss[key]));
+      }
+      const vv = nq('v', 0); levels.v.push(100 * vv); baseLevels.v.push(0); irf.v.push(100 * vv);
+      const m = nq('m', ss.m); levels.m.push(m); baseLevels.m.push(ss.m); irf.m.push(100 * Math.log(m / ss.m));
+      const tr = Math.pow(1 + ss.pi, j), ph = nq('Ph', 0), mh = nq('Mh', 0);
+      levels.P.push(tr * Math.exp(ph)); baseLevels.P.push(tr); irf.P.push(100 * ph);
+      levels.M.push(ss.m * tr * Math.exp(mh)); baseLevels.M.push(ss.m * tr); irf.M.push(100 * mh);
+      if (tg === 'piT') { const p = parAt(s, q).pis; levels.par.push(100 * p); baseLevels.par.push(100 * s.piS); irf.par.push(100 * (p - s.piS)); }
+    }
   }
   if (Nmax >= 1) return { ok: false, errors: [`Часы упираются в потолок $N_t\\le 1$ (максимум $${fmtTex(Nmax, 3)}$): шок слишком велик для этой калибровки.`] };
-  const permanent = hasPersist(s) && s.shockPersistence === 'permanent';
+  const permanent = isPerm(s);
   const ssF = permanent ? steady(s, parAt(s, 0)) : ss;
   return {
     ok: true, t, irf, levels, baseLevels, eff, baseEff, agg, baseAgg, logIrf: true,
-    ss0: ss, ssF, permanentChange: permanent, pol,
+    ss0: ss, ssF, permanentChange: permanent, pol, ...(s.cb ? { cbFin: P.hat.fin } : {}),
     marks: { tHat: tH, tEnd: par && s.shockPersistence === 'temporary' && s.tempMode === 'fixed' ? tH + s.shockDur : null, t0: null },
   };
 }
@@ -605,6 +714,22 @@ export function chartSpecs(s) {
     if (!s.lump) specs.push({ id: 'd', title: 'Долг', sym: `${mode === 'agg' ? 'D_t' : mode === 'pc' ? 'd_t' : '\\tilde D_t'}/${mode === 'agg' ? 'Y^*' : mode === 'pc' ? 'y^*' : '\\tilde Y^*'}`,
       irfUnit: '% ВВП', irfLabel: '$\\hat d_t\\times100$', irfSym: () => '\\hat d_t', lvlUnit: '% ВВП', noEff: true });
   }
+  if (s.cb) {
+    // номинальный блок: темпы и ставки — в п. п., реальные остатки — от стационара, цены и деньги — от исходной траектории
+    const pp = (id, title, sym, d) => ({ id, title, sym, irfUnit: uR, irfLabel: `$${d}$`, irfSym: () => d, lvlUnit: '%', noEff: true, noLog: true });
+    const lg = (id, title, sym, unit) => ({ id, title, sym, irfUnit: unit, irfLabel: `$\\hat ${sym}\\times100$`, irfSym: () => `\\hat ${sym}`, noEff: true });
+    const money = s.rule === 'money', tg = s.shockTarget;
+    specs.push(
+      ...(money ? [pp('mu', 'Темп роста денег', '\\mu_t', '\\Delta\\mu_t')] : []),
+      ...(!money && tg === 'v' ? [{ ...pp('v', 'Шок правила', 'v_t', 'v_t'), lvlUnit: 'п. п.' }] : []),
+      pp('iN', 'Номинальная ставка', 'i_t', '\\Delta i_t'),
+      pp('pi', 'Инфляция', '\\pi_t', '\\Delta\\pi_t'),
+      lg('P', 'Уровень цен', 'P_t', '% от тренда'),
+      lg('M', 'Деньги', 'M_t', '% от тренда'),
+      lg('m', 'Реальные остатки', 'm_t', u));
+    if (tg === 'piT') specs.unshift({ id: 'par', title: 'Цель по инфляции', sym: '\\pi^*_t', irfUnit: uR, irfLabel: '$\\Delta\\pi^*_t$',
+      irfSym: () => '\\Delta\\pi^*_t', lvlUnit: '%', noEff: true, noLog: true });
+  }
   if (isPar(s)) {
     const sym = SHOCK_TARGETS[s.shockTarget].sym;
     specs.unshift({ id: 'par', title: s.shockTarget === 'theta' ? thetaTitle(s) : PAR_TITLE[s.shockTarget], sym: `${sym}_t`, irfUnit: '$\\Delta$', irfLabel: '$\\Delta$',
@@ -651,7 +776,15 @@ export function formulas(s) {
   const hhBC = !gov ? `${C}_t+${lhsK}=${W}_tN_t+(1+r_t)${K}_t+${Pi}_t`
     : `${C}_t+${lhsK}+${G}${Bs}_{t+1}=${dis ? `(1-\\tau^n_t)${W}_tN_t+\\big[(1-\\tau^k_t)(r_t+${dl})+1-${dl}\\big]${K}_t` : `${W}_tN_t+(1+r_t)${K}_t`}`
       + `+(1+R_t)${Bs}_t+${Pi}_t${s.lump ? `-${Ts}_t` : ''}`;
-  fs.dec.push({ agent: 'Домохозяйства', system: true, items: [maxH, `\\text{s.t.}\\quad ${hhBC}`, bounds, tvc] });
+  if (s.cb) {
+    // деньги в полезности; облигации B_t — долг домохозяйств друг другу; новые деньги приходят трансфертом Tr_t
+    const uM = isLog1(s) ? '\\ln C_t+b\\ln m_t-\\theta\\dfrac{N_t^{1+\\chi}}{1+\\chi}' : '\\dfrac{(C_tm_t^{b})^{1-\\sigma}}{1-\\sigma}-\\theta\\dfrac{N_t^{1+\\chi}}{1+\\chi}';
+    fs.dec.push({ agent: 'Домохозяйства', system: true, items: [
+      `\\max_{\\{C_t,\\,N_t,\\,K_{t+1},\\,m_t,\\,B_{t+1}\\}_{t=0}^{\\infty}}\\; \\sum_{t=0}^{\\infty}\\beta^t\\left(${uM}\\right)`,
+      // бюджет длинный — в две строки, чтобы не вылезал за карточку
+      '\\text{s.t.}\\quad \\begin{aligned}C_t+K_{t+1}+m_t+\\dfrac{B_{t+1}}{P_t}&=w_tN_t+(1+r_t)K_t+\\dfrac{m_{t-1}}{1+\\pi_t}\\\\&\\quad+(1+i_{t-1})\\dfrac{B_t}{P_t}+Tr_t+\\Pi_t\\end{aligned}',
+      '0\\le N_t\\le 1,\\qquad K_0,\\ B_0,\\ M_{-1},\\ P_{-1}\\ \\text{заданы}', tvc] });
+  } else fs.dec.push({ agent: 'Домохозяйства', system: true, items: [maxH, `\\text{s.t.}\\quad ${hhBC}`, bounds, tvc] });
   const lab = `${hasG ? 'E_t' : ''}${hasN ? 'L_t' : ''}N_t`;
   const labPow = hasN || hasG ? `(${lab})^{1-\\alpha}` : 'N_t^{1-\\alpha}';
   fs.dec.push({ agent: 'Фирмы', items: [`\\max_{K_t,\\,N_t}\\; \\Pi_t=A_tK_t^{\\alpha}${labPow}-w_t${hasN ? 'L_t' : ''}N_t-(r_t+${ps('delta', '\\delta')})K_t`] });
@@ -661,14 +794,21 @@ export function formulas(s) {
   if (gov) fs.dec.push({ agent: 'Правительство', items: [
     `${G}${Ds}_{t+1}=(1+R_t)${Ds}_t+${Gs}_t${dis ? `-\\tau^n_t${W}_tN_t-\\tau^k_t(r_t+${dl})${K}_t` : ''}${s.lump ? `-${Ts}_t` : ''}`,
     ...(dis && !s.lump ? [taxRule('k', '\\rho_k'), taxRule('n', '\\rho_n')] : [])] });
-  fs.dec.push({ agent: 'Балансовые соотношения', items: gov ? ['Y_t=C_t+I_t+G_t', `${Bs}_{t+1}=${Ds}_{t+1}`] : ['Y_t=C_t+I_t'] });
+  if (s.cb) {
+    fs.dec.push({ agent: 'Трансферты', items: ['Tr_t=\\dfrac{M_t-M_{t-1}}{P_t}'] });
+    fs.dec.push({ agent: 'Центральный банк', items: s.rule === 'money'
+      ? ['M_t=(1+\\mu_t)M_{t-1}', '\\mu_t=\\mu^*+\\Delta\\mu_t,\\qquad \\Delta\\mu_t=\\rho_\\mu\\Delta\\mu_{t-1}+\\varepsilon_{\\mu,t}']
+      : ['i_t=i^*+\\phi_\\pi(\\pi_t-\\pi^*)+\\phi_y\\ln\\dfrac{Y_t}{Y^*}+v_t', 'v_t=\\rho_v v_{t-1}+\\varepsilon_{v,t}'] });
+    fs.dec.push({ agent: 'Балансовые соотношения', items: ['Y_t=C_t+I_t', 'B_{t+1}=0', 'm_t=\\dfrac{M_t}{P_t}'] });
+    fs.dec.push({ agent: 'Определения', items: ['1+\\pi_t=\\dfrac{P_t}{P_{t-1}}', '1+\\mu_t=\\dfrac{M_t}{M_{t-1}}'] });
+  } else fs.dec.push({ agent: 'Балансовые соотношения', items: gov ? ['Y_t=C_t+I_t+G_t', `${Bs}_{t+1}=${Ds}_{t+1}`] : ['Y_t=C_t+I_t'] });
   const lawN = `L_{t+1}=(1+${tg === 'n' ? 'n_t' : 'n'})L_t`, lawG = `E_{t+1}=(1+${tg === 'g' ? 'g_t' : 'g'})E_t`;
   const trendLine = hasN && hasG ? `${lawN},\\qquad ${lawG},\\qquad L_0=E_0=1` : hasN ? `${lawN},\\qquad L_0=1`
     : hasG ? `${lawG},\\qquad E_0=1,\\qquad L_t=1` : 'L_t=1';
   // процесс для госрасходов: «G* fixed» (как в лекции) или «G/Y fixed»
   const gProc = s.gProc === 'share' ? `\\ln ${Gs}_t=(1-\\rho_g)\\ln(\\omega ${Y}_t)+\\rho_g\\ln ${Gs}_{t-1}+\\varepsilon_{g,t}`
     : `\\ln ${Gs}_{t+1}=(1-\\rho_g)\\ln ${Gs}^*+\\rho_g\\ln ${Gs}_t+\\varepsilon_{g,t+1}`;
-  const exo = ['\\ln A_{t+1}=\\rho\\ln A_t+\\varepsilon_{t+1}', ...(gov ? [gProc] : []),
+  const exo = ['\\ln A_{t+1}=\\rho_a\\ln A_t+\\varepsilon_{a,t+1}', ...(gov ? [gProc] : []),
     ...(dis && s.lump ? ['\\tau^k_{t+1}=(1-\\rho_k)\\tau^k+\\rho_k\\tau^k_t+\\varepsilon_{k,t+1}', '\\tau^n_{t+1}=(1-\\rho_n)\\tau^n+\\rho_n\\tau^n_t+\\varepsilon_{n,t+1}'] : []),
     trendLine];
   fs.dec.push({ agent: 'Экзогенные процессы', items: exo });
@@ -701,11 +841,17 @@ export function formulas(s) {
       row('Отсутствие арбитража', `1+R_t=(1-\\tau^k_t)(r_t+${dl})+1-${dl}`,
         `1+R_t=(1-\\tau^k_t)(r_t+${tg === 'delta' ? '\\delta_t' : n4(d)})+${tg === 'delta' ? '1-\\delta_t' : n4(1 - d)}`);
     } else {
-      row('Уравнение Эйлера', `${G}${t(C, 't+1')}=${ps('beta', '\\beta')}(1+r_{t+1})${C}_t`, `${Gn}${t(C, 't+1')}=${bN}(1+r_{t+1})${C}_t`);
+      if (s.cb && !isLog1(s)) {
+        const sg = n4(s.sigma), bs = n4(s.b * (1 - s.sigma));
+        row('Эйлер по капиталу', `C_t^{-\\sigma}m_t^{b(1-\\sigma)}=${ps('beta', '\\beta')}(1+r_{t+1})C_{t+1}^{-\\sigma}m_{t+1}^{b(1-\\sigma)}`,
+          `C_t^{-${sg}}m_t^{${bs}}=${bN}(1+r_{t+1})C_{t+1}^{-${sg}}m_{t+1}^{${bs}}`);
+      } else row(s.cb ? 'Эйлер по капиталу' : 'Уравнение Эйлера', `${G}${t(C, 't+1')}=${ps('beta', '\\beta')}(1+r_{t+1})${C}_t`, `${Gn}${t(C, 't+1')}=${bN}(1+r_{t+1})${C}_t`);
       if (gov) row('Отсутствие арбитража', 'R_t=r_t', 'R_t=r_t');
     }
     const tw = dis ? '(1-\\tau^n_t)' : '';
     if (leis) row('«Труд — досуг»', `\\dfrac{${thT}}{1-N_t}=${tw}${W}_t/${C}_t`, `\\dfrac{${thL}}{1-N_t}=${tw}${W}_t/${C}_t`);
+    else if (s.cb && !isLog1(s)) row('«Труд — досуг»', `${ps('theta', '\\theta')}N_t^{${chT}}=w_tC_t^{-\\sigma}m_t^{b(1-\\sigma)}`,
+      `${thN}N_t${chN}=w_tC_t^{-${n4(s.sigma)}}m_t^{${n4(s.b * (1 - s.sigma))}}`);
     else row('«Труд — досуг»', `${ps('theta', '\\theta')}N_t^{${chT}}=${tw}${W}_t/${C}_t`, `${thN}N_t${chN}=${tw}${W}_t/${C}_t`);
     row('Спрос на труд', `${W}_t=(1-\\alpha)${Y}_t/N_t`, `${W}_t=${n4(1 - a)}${Y}_t/N_t`);
     row('Спрос на капитал', `r_t+${ps('delta', '\\delta')}=\\alpha ${Y}_t/${K}_t`, `r_t${tg === 'delta' ? '+\\delta_t' : pm(d)}=${n4(a)}${Y}_t/${K}_t`);
@@ -714,7 +860,7 @@ export function formulas(s) {
   row('Ресурсы', `${Y}_t=${C}_t+${I}_t${gov ? `+${Gs}_t` : ''}`, `${Y}_t=${C}_t+${I}_t${gov ? `+${Gs}_t` : ''}`);
   row('Накопление капитала', `${lhsK}=${I}_t+(1-${ps('delta', '\\delta')})${K}_t`,
     `${Gn}${K}_{t+1}=${I}_t+${tg === 'delta' ? '(1-\\delta_t)' : n4(1 - d)}${K}_t`);
-  row('Технология', '\\ln A_{t+1}=\\rho\\ln A_t', `\\ln A_{t+1}=${n4(s.rho)}\\ln A_t`);
+  row('Технология', '\\ln A_{t+1}=\\rho_a\\ln A_t', `\\ln A_{t+1}=${n4(s.rho)}\\ln A_t`);
   if (gov) {
     // госрасходы, налоги и бюджет (последний — только без паушальных налогов: иначе T_t замыкает бюджет)
     const rg = n4(s.rhoG), rg1 = n4(1 - s.rhoG);
@@ -731,11 +877,19 @@ export function formulas(s) {
       `${Gn}${Ds}_{t+1}=(1+R_t)${Ds}_t+${Gs}_t-\\tau^n_t${W}_tN_t-\\tau^k_t(r_t${tg === 'delta' ? '+\\delta_t' : pm(d)})${K}_t`);
   }
 
+  if (s.cb) cbFormulas(s, fs, row, ssG);
+
   // ── шок
   const hat = `\\hat t=${s.tHat}`;
-  if (tg === 'tfp') fs.shock.push({
-    tex: '\\ln A_{t+1}=\\rho\\ln A_t+\\varepsilon_{t+1},\\qquad \\varepsilon_t=0\\ \\text{при}\\ t\\ne\\hat t',
-    num: `\\varepsilon_{\\hat t}=${n4(s.shockSize / 100)},\\qquad ${hat}` });
+  if (tg === 'mu') fs.shock.push(s.shockPersistence === 'temporary'
+    ? { tex: '\\varepsilon_{\\mu,t}=0\\ \\text{при}\\ t\\ne\\hat t', num: `\\varepsilon_{\\mu,\\hat t}=${n4(s.shockSize)},\\qquad ${hat}` }
+    : { tex: '\\mu^*\\ \\to\\ \\mu^*+\\Delta\\mu^*\\ \\ \\text{при}\\ t\\ge\\hat t', num: `\\Delta\\mu^*=${n4(s.shockSize)},\\qquad ${hat}` });
+  else if (tg === 'v') fs.shock.push({ tex: 'v_t=\\rho_v v_{t-1}+\\varepsilon_{v,t},\\qquad \\varepsilon_{v,t}=0\\ \\text{при}\\ t\\ne\\hat t',
+    num: `\\varepsilon_{v,\\hat t}=${n4(s.shockSize)},\\qquad ${hat}` });
+  else if (tg === 'piT') fs.shock.push({ tex: '\\pi^*\\ \\to\\ \\pi^*+\\Delta\\pi^*\\ \\ \\text{при}\\ t\\ge\\hat t', num: `\\Delta\\pi^*=${n4(s.shockSize)},\\qquad ${hat}` });
+  else if (tg === 'tfp') fs.shock.push({
+    tex: '\\ln A_{t+1}=\\rho_a\\ln A_t+\\varepsilon_{a,t+1},\\qquad \\varepsilon_{a,t}=0\\ \\text{при}\\ t\\ne\\hat t',
+    num: `\\varepsilon_{a,\\hat t}=${n4(s.shockSize / 100)},\\qquad ${hat}` });
   else if (tg === 'k' || tg === 'E' || tg === 'L') {
     const Q = tg === 'k' ? 'K' : tg;
     fs.shock.push({ tex: `${Q}^{\\prime}_{\\hat t}=(1+\\varphi_${Q})${Q}_{\\hat t}`, num: `\\varphi_${Q}=${n4(s.shockSize / 100)},\\qquad ${hat}` });
@@ -761,10 +915,28 @@ export function formulas(s) {
   return fs;
 }
 
+// ЦБ: σ = 1 — логарифмическая полезность (деньги не входят в предельную полезность потребления)
+const isLog1 = (s) => Math.abs(s.sigma - 1) < 1e-12;
+
+// Уравнения динамики номинального блока: Фишер, спрос на деньги, рост денежной массы, правило ЦБ
+function cbFormulas(s, fs, row, ss) {
+  row('Уравнение Фишера', '1+i_t=(1+r_{t+1})(1+\\pi_{t+1})', '1+i_t=(1+r_{t+1})(1+\\pi_{t+1})');
+  row('Спрос на деньги', '\\dfrac{bC_t}{m_t}=\\dfrac{i_t}{1+i_t}', `\\dfrac{${n4(s.b)}C_t}{m_t}=\\dfrac{i_t}{1+i_t}`);
+  row('Рост денежной массы', 'm_t=\\dfrac{1+\\mu_t}{1+\\pi_t}m_{t-1}', 'm_t=\\dfrac{1+\\mu_t}{1+\\pi_t}m_{t-1}');
+  if (s.rule === 'money') row('Денежное правило', '\\mu_t-\\mu^*=\\rho_\\mu(\\mu_{t-1}-\\mu^*)', `\\mu_t-${n4(ss.mu)}=${n4(s.rhoMu)}(\\mu_{t-1}-${n4(ss.mu)})`);
+  else {
+    const y = Math.abs(s.phiY) < 5e-5 ? '' : `${s.phiY < 0 ? '-' : '+'}${n4(Math.abs(s.phiY))}\\ln\\dfrac{Y_t}{${n4(ss.y)}}`;
+    row('Правило Тейлора', 'i_t=i^*+\\phi_\\pi(\\pi_t-\\pi^*)+\\phi_y\\ln\\dfrac{Y_t}{Y^*}+v_t',
+      `i_t=${n4(ss.iN)}+${n4(s.phiPi)}(\\pi_t-${n4(ss.pi)})${y}+v_t`);
+    row('Шок правила', 'v_t=\\rho_v v_{t-1}', `v_t=${n4(s.rhoV)}v_{t-1}`);
+  }
+}
+
 // Блоки сразу за уравнениями динамики (только у лог-линейного решателя): лог-линейная система и функции политики
 export function systemBlocks(s) {
   if (s.method !== 'linear' || validate(s).length) return [];
   if (s.gov) return govSystemBlocks(s);
+  if (s.cb) return cbSystemBlocks(s);
   const ss = steady(s), pol = policy(s, ss), tg = s.shockTarget;
   const { mode, hasG, H, S, G, dep } = names(s);
   const a = s.alpha, d = s.delta;
@@ -787,7 +959,7 @@ export function systemBlocks(s) {
       num: `${n4(ss.y)}${y}_t=${n4(ss.c)}${c}_t+${n4(ss.i)}${i}_t` },
     { label: 'Накопление капитала', tex: `${G}${k}_{t+1}=${dep}${i}_t+(1-\\delta)${k}_t${sD}${sGk}`,
       num: `${G ? n4(ss.G) : ''}${k}_{t+1}=${n4(ss.dep)}${i}_t+${n4(1 - d)}${k}_t${sD}${sGkN}` },
-    { label: 'Технология', tex: '\\hat A_{t+1}=\\rho\\hat A_t', num: `\\hat A_{t+1}=${n4(s.rho)}\\hat A_t` },
+    { label: 'Технология', tex: '\\hat A_{t+1}=\\rho_a\\hat A_t', num: `\\hat A_{t+1}=${n4(s.rho)}\\hat A_t` },
   ];
   if (isPar(s)) {
     const def = { beta: '\\hat\\beta_t=\\ln\\beta_t-\\ln\\beta', theta: '\\hat\\theta_t=\\ln\\theta_t-\\ln\\theta',
@@ -803,6 +975,57 @@ export function systemBlocks(s) {
     { label: 'Часы', tex: `\\hat N_t=\\eta_{NK}${k}_t+\\eta_{NA}\\hat A_t`, num: `\\hat N_t=${term(pol.NK, `${k}_t`, true)}${term(pol.NA, '\\hat A_t')}` },
   ] }] });
   return out;
+}
+
+// Лог-линеаризованная система с центральным банком (как в лекции): реальный блок RBC с деньгами в «труд — досуг» и Эйлере
+// (при σ ≠ 1), Фишер, спрос на деньги, рост денежной массы, правило ЦБ, уровни цен и денег
+function cbSystemBlocks(s) {
+  const ss = steady(s), tg = s.shockTarget, a = s.alpha, d = s.delta, one = isLog1(s), money = s.rule === 'money';
+  const perm = isPerm(s);
+  const sB = tg === 'beta' ? '+\\hat\\beta_t' : '', sTh = tg === 'theta' ? '-\\hat\\theta_t' : '';
+  const sCh = tg === 'chi' ? '+\\ln N^*\\,\\Delta\\chi_t' : '', sChN = tg === 'chi' ? `${pm(Math.log(ss.N))}\\Delta\\chi_t` : '';
+  const sD = tg === 'delta' ? '-\\Delta\\delta_t' : '';
+  const bs = s.b * (1 - s.sigma), pi1 = n4(1 + ss.pi);
+  const rows = [
+    one ? { label: 'Эйлер по капиталу', tex: `\\hat C_{t+1}-\\hat C_t=\\beta\\Delta r_{t+1}${sB}`, num: `\\hat C_{t+1}-\\hat C_t=${n4(s.beta)}\\Delta r_{t+1}${sB}` }
+      : { label: 'Эйлер по капиталу', tex: `\\sigma(\\hat C_{t+1}-\\hat C_t)-b(1-\\sigma)(\\hat m_{t+1}-\\hat m_t)=\\beta\\Delta r_{t+1}${sB}`,
+        num: `${n4(s.sigma)}(\\hat C_{t+1}-\\hat C_t)${pm(-bs)}(\\hat m_{t+1}-\\hat m_t)=${n4(s.beta)}\\Delta r_{t+1}${sB}` },
+    one ? { label: '«Труд — досуг»', tex: `\\chi\\hat N_t${sCh}=\\hat w_t-\\hat C_t${sTh}`, num: `${co(s.chi)}\\hat N_t${sChN}=\\hat w_t-\\hat C_t${sTh}` }
+      : { label: '«Труд — досуг»', tex: `\\chi\\hat N_t${sCh}=\\hat w_t-\\sigma\\hat C_t+b(1-\\sigma)\\hat m_t${sTh}`,
+        num: `${co(s.chi)}\\hat N_t${sChN}=\\hat w_t-${n4(s.sigma)}\\hat C_t${pm(bs)}\\hat m_t${sTh}` },
+    { label: 'Спрос на труд', tex: '\\hat w_t=\\hat Y_t-\\hat N_t', num: '\\hat w_t=\\hat Y_t-\\hat N_t' },
+    { label: 'Спрос на капитал', tex: `\\Delta r_t=(r^*+\\delta)(\\hat Y_t-\\hat K_t)${sD}`, num: `\\Delta r_t=${n4(ss.r + d)}(\\hat Y_t-\\hat K_t)${sD}` },
+    { label: 'Производство', tex: '\\hat Y_t=\\hat A_t+\\alpha\\hat K_t+(1-\\alpha)\\hat N_t', num: `\\hat Y_t=\\hat A_t+${n4(a)}\\hat K_t+${n4(1 - a)}\\hat N_t` },
+    { label: 'Ресурсы', tex: 'Y^*\\hat Y_t=C^*\\hat C_t+I^*\\hat I_t', num: `${n4(ss.y)}\\hat Y_t=${n4(ss.c)}\\hat C_t+${n4(ss.i)}\\hat I_t` },
+    { label: 'Накопление капитала', tex: `\\hat K_{t+1}=\\delta\\hat I_t+(1-\\delta)\\hat K_t${sD}`, num: `\\hat K_{t+1}=${n4(d)}\\hat I_t+${n4(1 - d)}\\hat K_t${sD}` },
+    { label: 'Технология', tex: '\\hat A_{t+1}=\\rho_a\\hat A_t', num: `\\hat A_{t+1}=${n4(s.rho)}\\hat A_t` },
+    { label: 'Уравнение Фишера', tex: '\\Delta i_t=(1+\\pi^*)\\Delta r_{t+1}+\\dfrac{\\Delta\\pi_{t+1}}{\\beta}',
+      num: `\\Delta i_t=${pi1}\\Delta r_{t+1}+${n4(1 / s.beta)}\\Delta\\pi_{t+1}` },
+    { label: 'Спрос на деньги', tex: '\\Delta i_t=i^*(1+i^*)(\\hat C_t-\\hat m_t)', num: `\\Delta i_t=${n4(ss.iN * (1 + ss.iN))}(\\hat C_t-\\hat m_t)` },
+    { label: 'Рост денежной массы', tex: '\\hat m_t=\\hat m_{t-1}+\\dfrac{\\Delta\\mu_t-\\Delta\\pi_t}{1+\\pi^*}',
+      num: `\\hat m_t=\\hat m_{t-1}+\\dfrac{\\Delta\\mu_t-\\Delta\\pi_t}{${pi1}}` },
+  ];
+  // правило ЦБ; при перманентном шоке — отклонения от нового стационара (со штрихом)
+  if (money) rows.push(tg === 'mu' && perm
+    ? { label: 'Денежное правило', tex: '\\Delta\\mu_t-\\Delta\\mu^*_t=\\rho_\\mu(\\Delta\\mu_{t-1}-\\Delta\\mu^*_{t-1})', num: `\\Delta\\mu_t-\\Delta\\mu^*_t=${n4(s.rhoMu)}(\\Delta\\mu_{t-1}-\\Delta\\mu^*_{t-1})` }
+    : { label: 'Денежное правило', tex: '\\Delta\\mu_t=\\rho_\\mu\\Delta\\mu_{t-1}', num: `\\Delta\\mu_t=${n4(s.rhoMu)}\\Delta\\mu_{t-1}` });
+  else {
+    const yN = Math.abs(s.phiY) < 5e-5 ? '' : `${s.phiY < 0 ? '-' : '+'}${n4(Math.abs(s.phiY))}`;
+    rows.push(perm
+      ? { label: 'Правило Тейлора', tex: '\\Delta i_t-\\Delta i^{*\\prime}=\\phi_\\pi(\\Delta\\pi_t-\\Delta\\pi^{*\\prime})+\\phi_y(\\hat Y_t-\\hat Y^{*\\prime})+v_t',
+        num: `\\Delta i_t-\\Delta i^{*\\prime}=${n4(s.phiPi)}(\\Delta\\pi_t-\\Delta\\pi^{*\\prime})${yN ? `${yN}(\\hat Y_t-\\hat Y^{*\\prime})` : ''}+v_t` }
+      : { label: 'Правило Тейлора', tex: '\\Delta i_t=\\phi_\\pi\\Delta\\pi_t+\\phi_y\\hat Y_t+v_t', num: `\\Delta i_t=${n4(s.phiPi)}\\Delta\\pi_t${yN ? `${yN}\\hat Y_t` : ''}+v_t` },
+      { label: 'Шок правила', tex: 'v_t=\\rho_v v_{t-1}', num: `v_t=${n4(s.rhoV)}v_{t-1}` });
+  }
+  rows.push({ label: 'Уровень цен', tex: '\\hat P_t=\\hat P_{t-1}+\\dfrac{\\Delta\\pi_t}{1+\\pi^*}', num: `\\hat P_t=\\hat P_{t-1}+\\dfrac{\\Delta\\pi_t}{${pi1}}` },
+    { label: 'Денежная масса', tex: '\\hat M_t=\\hat m_t+\\hat P_t', num: '\\hat M_t=\\hat m_t+\\hat P_t' });
+  if (isPar(s)) rows.push({ label: 'Шок параметра', def: true, tex: { beta: '\\hat\\beta_t=\\ln\\beta_t-\\ln\\beta', theta: '\\hat\\theta_t=\\ln\\theta_t-\\ln\\theta',
+    chi: '\\Delta\\chi_t=\\chi_t-\\chi', delta: '\\Delta\\delta_t=\\delta_t-\\delta' }[tg] });
+  if (money && tg === 'mu' && perm) rows.push({ label: 'Шок', def: true, tex: '\\Delta\\mu^*_t=\\mu^*_t-\\mu^*' });
+  if (!money && perm) rows.push({ label: 'Новый стационар', def: true,
+    tex: '\\Delta i^{*\\prime}=i^{*\\prime}-i^*,\\qquad \\Delta\\pi^{*\\prime}=\\pi^{*\\prime}-\\pi^*,\\qquad \\hat Y^{*\\prime}=\\ln Y^{*\\prime}-\\ln Y^*' });
+  return [{ title: 'Лог-линеаризованная система', note: 'лог-отклонения от стационара; ставки, инфляция и темп роста денег — в долях; $\\hat P_t$, $\\hat M_t$ — от исходной траектории',
+    groups: [{ rows }] }];
 }
 
 // Функции политики с государством: коэффициенты — отклики периода 0 на единичное значение каждого состояния
@@ -851,7 +1074,7 @@ function govSystemBlocks(s) {
       num: `${n4(ss.y)}${y}_t=${n4(ss.c)}${c}_t+${n4(ss.i)}${i}_t+${n4(ss.gS)}${GH}_t` },
     { label: 'Накопление капитала', tex: `${G}${k}_{t+1}=${dep}${i}_t+(1-\\delta)${k}_t${sD}${sGk}`,
       num: `${G ? n4(ss.G) : ''}${k}_{t+1}=${n4(ss.dep)}${i}_t+${n4(1 - d)}${k}_t${sD}${sGkN}` },
-    { label: 'Технология', tex: '\\hat A_{t+1}=\\rho\\hat A_t', num: `\\hat A_{t+1}=${n4(s.rho)}\\hat A_t` },
+    { label: 'Технология', tex: '\\hat A_{t+1}=\\rho_a\\hat A_t', num: `\\hat A_{t+1}=${n4(s.rho)}\\hat A_t` },
   ];
   // госрасходы: перманентный шок — сдвиг цели Ĝ*_t = ln(G*_t/G*) или ω̂_t = ln(ω_t/ω)
   const share = s.gProc === 'share', gT = share ? '\\hat\\omega_t' : `\\hat{${Gs}}^*_t`;
@@ -926,8 +1149,21 @@ export function steadyTable(s, res) {
     { sym: `\\dfrac{${kS}}{${yS}}`, name: 'капиталоёмкость выпуска (кварталов)', key: 'KY', tex: `\\left(${kap}\\right)^{1-\\alpha}` },
   ];
   if (s.gov) govRows(s, rows, { G, dep, kap, wS, yS, cS });
+  if (s.cb) cbRows(s, rows, { wS, cS });
   const v = (ss, r) => (r.pct ? `${(100 * ss[r.key]).toFixed(2)}%` : fmt(ss[r.key], 3));
   return rows.map((r) => ({ ...r, before: v(ss0, r), after: v(ssF, r), value: ss0[r.key] }));
+}
+
+// Строки таблицы стационара с центральным банком: часы с реальными остатками (при σ ≠ 1 — неявное уравнение), инфляция,
+// номинальная ставка, реальные остатки
+function cbRows(s, rows, { wS, cS }) {
+  const money = s.rule === 'money', at = rows.findIndex((r) => r.key === 'r') + 1;
+  if (!isLog1(s)) Object.assign(rows.find((r) => r.key === 'N'), { eq: true, tex: `\\theta (N^*)^{\\chi}=${wS}(${cS})^{-\\sigma}(m^*)^{b(1-\\sigma)}` });
+  rows.splice(at, 0,
+    { sym: '\\pi^*', name: money ? 'инфляция' : 'цель по инфляции', key: 'pi', pct: true, tex: money ? '\\mu^*' : '\\pi^*' },
+    { sym: '\\mu^*', name: 'темп роста денежной массы', key: 'mu', pct: true, tex: money ? '\\mu^*' : '\\pi^*' },
+    { sym: 'i^*', name: 'номинальная ставка', key: 'iN', pct: true, tex: '\\dfrac{1+\\pi^*}{\\beta}-1' });
+  rows.push({ sym: 'm^*', name: 'реальные остатки', key: 'm', tex: `b${cS}\\dfrac{1+i^*}{i^*}` });
 }
 
 // Строки таблицы стационара с государством: ставки, часы и потребление с налогами и госрасходами, сами расходы, налоги, долг

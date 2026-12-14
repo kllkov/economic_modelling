@@ -286,4 +286,99 @@ for (const [variant, tg] of [['n', 'n'], ['tp', 'g'], ['both', 'n'], ['both', 'g
   const s6 = { ...defaults, shockTarget: 'G' }; normalize(s6); assert.equal(s6.shockTarget, 'tfp', 'без государства шока госрасходов нет');
 }
 
+// 13. Центральный банк (лекция «Моделирование центрального банка»): аналитические решения слайдов, дихотомия, принцип Тейлора
+{
+  const CB = { cb: true, utility: 'money', horizon: 60 };
+  const cbRun = (o) => { const st = { ...defaults, ...CB, ...o }; normalize(st); return run(st); };
+  const ss = steady({ ...defaults, ...CB });
+  const pi = ss.pi, iS = ss.iN, beta = defaults.beta;
+  near(iS, (1 + pi) / beta - 1, 1e-14, 'i* = (1+π*)/β − 1');
+  near(ss.m, defaults.b * ss.c * (1 + iS) / iS, 1e-12, 'm* = bC*(1+i*)/i*');
+  // при σ = 1 реальный стационар — как в RBC
+  for (const k of ['k', 'c', 'y', 'N', 'w', 'r']) near(ss[k], steady(defaults)[k], 1e-12, `стационар ${k} как в RBC`);
+  // слайд 27: денежный шок 1 п. п. при ρ_μ = 0.9 — точные формулы для M̂, P̂, m̂, Δi и Δπ_0
+  for (const rho of [0.9, 0.5, 0]) {
+    const r = cbRun({ rule: 'money', rhoMu: rho, shockTarget: 'mu', shockPersistence: 'temporary', shockSize: 0.01 }), I = r.irf, d0 = 0.01;
+    for (let t = 0; t <= 30; t++) {
+      const dmu = d0 * Math.pow(rho, t);
+      const M = (d0 / (1 + pi)) * (1 - Math.pow(rho, t + 1)) / (1 - rho || 1) * (rho ? 1 : 1);
+      const P = (d0 / ((1 + pi) * (1 - rho))) * (1 - (iS * Math.pow(rho, t + 1)) / (1 + iS - rho));
+      near(I.M[t] / 100, rho ? M : d0 / (1 + pi), 1e-10, `M̂_${t}, ρ_μ=${rho}`);
+      near(I.P[t] / 100, P, 1e-10, `P̂_${t}, ρ_μ=${rho}`);
+      near(I.m[t] / 100, (-rho * dmu) / ((1 + pi) * (1 + iS - rho)), 1e-10, `m̂_${t}, ρ_μ=${rho}`);
+      near(I.iN[t] / 100, (iS * rho * dmu) / (beta * (1 + iS - rho)), 1e-10, `Δi_${t}, ρ_μ=${rho}`);
+      near(I.mu[t] / 100, dmu, 1e-12, `Δμ_${t}`);
+      for (const v of ['y', 'c', 'N', 'k', 'r']) near(I[v][t], 0, 1e-10, `супернейтральность: ${v}_${t}`);
+    }
+    near(I.pi[0] / 100, ((1 + iS) / (1 + iS - rho)) * d0, 1e-10, `Δπ_0, ρ_μ=${rho}`);
+  }
+  // слайд 46: шок правила Тейлора v_0 = 0.25 п. п., ρ_v = 0.5, φ_π = 1.5
+  {
+    const r = cbRun({ rule: 'taylor', shockTarget: 'v', shockSize: 0.0025, rhoV: 0.5, phiPi: 1.5, phiY: 0 }), I = r.irf;
+    for (let t = 0; t <= 30; t++) {
+      const v = 0.0025 * Math.pow(0.5, t), den = beta * 1.5 - 0.5;
+      near(I.pi[t] / 100, (-beta * v) / den, 1e-10, `Δπ_${t}`);
+      near(I.iN[t] / 100, (-0.5 * v) / den, 1e-10, `Δi_${t}`);
+      near(I.iN[t] / 100, -iS * (1 + iS) * I.m[t] / 100, 1e-10, `спрос на деньги, t=${t}`);
+      for (const k of ['y', 'c', 'N', 'r']) near(I[k][t], 0, 1e-10, `реальные не меняются: ${k}_${t}`);
+    }
+    near(I.pi[0], -0.2513, 1e-3, 'Δπ_0 ≈ −0.25 п. п.'); near(I.iN[0], -0.127, 1e-3, 'Δi_0 ≈ −0.13 п. п.'); near(I.m[0], 8.25, 1e-2, 'm̂_0 ≈ 8.3%');
+  }
+  // слайд 44: итерация вперёд при шоке TFP, φ_y = 0.5 — Δπ_t = β Σ (βφ_π)^{−j−1}((1+π*)Δr_{t+j+1} − φ_yŶ_{t+j})
+  {
+    const r = cbRun({ rule: 'taylor', shockTarget: 'tfp', shockSize: 1, phiPi: 1.5, phiY: 0.5, horizon: 200 }), I = r.irf;
+    for (const t of [0, 5, 20]) {
+      let sum = 0;
+      for (let j = 0; t + j + 1 < I.r.length; j++) sum += Math.pow(beta * 1.5, -j - 1) * ((1 + pi) * I.r[t + j + 1] - 0.5 * I.y[t + j]);
+      near(I.pi[t], beta * sum, 1e-8, `итерация вперёд для Δπ_${t}`);
+    }
+    // реальные отклики — как в RBC при любом φ_y; при φ_y > 0 инфляция падает
+    const base = run({ shockTarget: 'tfp', shockSize: 1, horizon: 200 });
+    for (const k of ['y', 'c', 'k', 'N', 'r']) I[k].forEach((x, t) => near(x, base.irf[k][t], 1e-9, `реальный блок как в RBC: ${k}_${t}`));
+    assert.ok(I.pi[0] < -1 && I.iN[0] < -1, 'при φ_y = 0.5 ставка и инфляция падают');
+  }
+  // σ = 1: реальный блок совпадает с RBC и при шоках параметров (перманентный β, временный θ) и капитала
+  for (const o of [{ shockTarget: 'beta', shockPersistence: 'permanent', shockSize: 0.002 }, { shockTarget: 'theta', shockPersistence: 'temporary', shockSize: 0.4 },
+    { shockTarget: 'k', shockSize: -10 }, { shockTarget: 'delta', shockPersistence: 'permanent', shockSize: 0.005 }])
+    for (const rule of ['money', 'taylor']) {
+      const a = cbRun({ ...o, rule }), b = run({ ...o, horizon: 60 });
+      for (const k of ['y', 'c', 'k', 'N', 'r', 'w']) a.levels[k].forEach((x, t) => near(x, b.levels[k][t], 1e-9, `${rule} ${o.shockTarget}: ${k}_${t} как в RBC`));
+    }
+  // перманентные сдвиги: цель π* (правило Тейлора), μ* (денежное правило); перманентный β — правило отсчитывает от нового стационара
+  {
+    const a = cbRun({ rule: 'taylor', shockTarget: 'piT', shockSize: 0.0025 });
+    near(a.irf.pi.at(-1), 0.25, 1e-8, 'инфляция → новая цель'); near(a.irf.iN.at(-1), 0.25 / beta, 1e-8, 'Δi → Δπ*/β');
+    near(a.ssF.iN - a.ss0.iN, 0.0025 / beta, 1e-12, 'i*′ − i* = Δπ*/β');
+    assert.ok(Math.max(...a.irf.y.map(Math.abs)) < 1e-10, 'σ = 1: сдвиг цели не меняет реальных величин');
+    const b = cbRun({ rule: 'money', shockTarget: 'mu', shockPersistence: 'permanent', shockSize: 0.01 });
+    near(b.irf.mu[0], 1, 1e-12, 'Δμ сразу на новом уровне'); near(b.irf.pi.at(-1), 1, 1e-8, 'π* = μ*′');
+    const c = cbRun({ rule: 'taylor', shockTarget: 'beta', shockPersistence: 'permanent', shockSize: 0.002, horizon: 400 });
+    near(c.irf.pi.at(-1), 0, 1e-6, 'перманентный β: инфляция возвращается к цели');
+    near(c.levels.iN.at(-1) / 100, c.ssF.iN, 1e-5, 'ставка → новая i*′ (с точностью линеаризации)');
+  }
+  // слайд 35: при σ ≠ 1 малые реальные эффекты денег, знак зависит от σ
+  {
+    const yh = (sigma) => cbRun({ rule: 'money', sigma, rhoMu: 0.5, shockTarget: 'mu', shockPersistence: 'temporary', shockSize: 0.01 }).irf.y[0];
+    assert.ok(yh(0.5) < 0 && yh(2) > 0, `σ = 0.5: Ŷ_0 < 0, σ = 2: Ŷ_0 > 0 (${yh(0.5)}, ${yh(2)})`);
+    assert.ok(Math.abs(yh(0.5)) < 0.01 && Math.abs(yh(2)) < 0.01, 'эффекты — тысячные доли процента');
+    // стационар при σ ≠ 1: «труд — досуг» θN^χ = wC^{−σ}m^{b(1−σ)} выполняется
+    const p = { ...defaults, ...CB, sigma: 2 }, q = steady(p);
+    near(p.theta * Math.pow(q.N, p.chi), q.w * Math.pow(q.c, -2) * Math.pow(q.m, p.b * (1 - 2)), 1e-12, 'стационар при σ = 2');
+  }
+  // ограничения и настройки
+  {
+    assert.ok(!solve({ ...defaults, ...CB, rule: 'taylor', phiPi: 1 }).ok, 'φ_π ≤ 1/β — нарушен принцип Тейлора');
+    assert.ok(!solve({ ...defaults, ...CB, rule: 'money', muS: -0.02 }).ok, 'μ* ≤ β − 1 — номинальная ставка неположительна');
+    const g = { ...defaults, gov: true, cb: true }; normalize(g, 'cb'); assert.ok(g.cb && !g.gov, 'кнопка ЦБ выключает правительство');
+    const h = { ...defaults, gov: true, cb: true }; normalize(h, 'gov'); assert.ok(h.gov && !h.cb, 'кнопка правительства выключает ЦБ');
+    const t = { ...defaults, variant: 'both', trendG: true, trendN: true, utility: 'leis', method: 'nonlinear', version: 'centralized', cb: true }; normalize(t, 'cb');
+    assert.ok(t.variant === 'base' && !t.trendG && !t.trendN && t.utility === 'money' && t.method === 'linear' && t.version === 'decentralized', 'ЦБ: без трендов, деньги в полезности');
+    const u = { ...t, cb: false }; normalize(u, 'cb'); assert.equal(u.utility, 'log', 'без ЦБ — прежняя полезность');
+    const w = { ...defaults, ...CB, rule: 'money', shockTarget: 'v' }; normalize(w); assert.equal(w.shockTarget, 'tfp', 'шок v — только при правиле Тейлора');
+    const r = cbRun({ rule: 'money' });
+    formulas({ ...defaults, ...CB, rule: 'money' }); systemBlocks({ ...defaults, ...CB }); steadyTable({ ...defaults, ...CB }, r); extraBlocks({ ...defaults, ...CB });
+    assert.ok(chartSpecs({ ...defaults, ...CB, rule: 'money' }).some((c) => c.id === 'mu'), 'график темпа роста денег');
+  }
+}
+
 console.log('Модель RBC: все проверки пройдены');

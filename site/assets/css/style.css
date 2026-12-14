@@ -427,6 +427,7 @@ input.range::-moz-range-thumb {
   background: var(--surface); border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 10px;
 }
 .dd-btn:hover, .dd.open .dd-btn { border-color: var(--lilac-400); }
+.dd-btn:disabled { opacity: .45; cursor: not-allowed; border-color: var(--line); }
 .dd-chev { color: var(--muted); font-size: 12px; }
 .dd-menu {
   display: none; position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px);

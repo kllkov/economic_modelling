@@ -294,7 +294,7 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
       const hasN = variant === 'n' || variant === 'both', hasG = variant === 'tp' || variant === 'both';
       const mode = hasG ? 'eff' : hasN ? 'pc' : 'agg';
       const base = { ...rbc.defaults, utility, theta: utility === 'leis' ? 1 : rbc.defaults.theta, version, variant, shockTarget, shockSize: SH[shockTarget], shockPersistence, tHat: 3, horizon: 40 };
-      const P = { '\\alpha': base.alpha, '\\beta': base.beta, '\\delta': base.delta, '\\theta': base.theta, '\\chi': base.chi, '\\rho': base.rho,
+      const P = { '\\alpha': base.alpha, '\\beta': base.beta, '\\delta': base.delta, '\\theta': base.theta, '\\chi': base.chi, '\\rho_a': base.rho,
         n: hasN ? base.n : 0, g: hasG ? base.g : 0 };
       const X = (L0, lo) => (mode === 'eff' ? `\\tilde ${lo}` : mode === 'pc' ? lo : L0);
       // нелинейное решение: точные уравнения (блоки 1–2) и таблица стационара
@@ -305,7 +305,7 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
         const F = rbc.formulas(st), L = res.levels, E = res.eff, A = res.agg;
         for (const i of [4, 5, 10, 20]) {
           const V = { ...P, r_t: L.r[i] / 100, 'r_{t+1}': L.r[i + 1] / 100, N_t: L.N[i], 'N_{t+1}': L.N[i + 1], A_t: L.A[i], 'A_{t+1}': L.A[i + 1],
-            'A^*': 1, '\\varepsilon_{t+1}': 0, '\\Pi_t': 0, '\\pi_t': 0, '\\tilde\\pi_t': 0, w_t: L.w[i], L_t: L.L[i], 'L_{t+1}': L.L[i + 1], E_t: L.E[i], 'E_{t+1}': L.E[i + 1],
+            'A^*': 1, '\\varepsilon_{a,t+1}': 0, '\\Pi_t': 0, '\\pi_t': 0, '\\tilde\\pi_t': 0, w_t: L.w[i], L_t: L.L[i], 'L_{t+1}': L.L[i + 1], E_t: L.E[i], 'E_{t+1}': L.E[i + 1],
             E_0: 1, L_0: 1, K_t: A.k[i], Y_t: A.y[i], C_t: A.c[i], I_t: A.i[i], 'K_t^D': A.k[i], 'K_t^S': A.k[i], 'N_t^D': L.N[i], 'N_t^S': L.N[i],
             [`${X('C', 'c')}_{t+1}`]: E.c[i + 1], [`${X('C', 'c')}_t`]: E.c[i], [`${X('K', 'k')}_{t+1}`]: E.k[i + 1], [`${X('K', 'k')}_t`]: E.k[i],
             [`${X('Y', 'y')}_t`]: E.y[i], [`${X('I', 'i')}_t`]: E.i[i], [hasG ? '\\tilde w_t' : 'w_t']: E.w[i] };
@@ -371,7 +371,7 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
       const res = rbc.solve(st);
       assert.ok(res.ok, where + res.errors);
       const S = res.ss0, I = res.irf, a = st.alpha;
-      const P = { '\\alpha': a, '\\beta': st.beta, '\\delta': st.delta, '\\theta': st.theta, '\\chi': st.chi, '\\rho': st.rho,
+      const P = { '\\alpha': a, '\\beta': st.beta, '\\delta': st.delta, '\\theta': st.theta, '\\chi': st.chi, '\\rho_a': st.rho,
         '\\rho_g': st.rhoG, '\\rho_k': st.rhoK, '\\rho_n': st.rhoN, '\\gamma': st.gamma, n: hasN ? st.n : 0, g: hasG ? st.g : 0 };
       const X = (L0, lo) => (mode === 'eff' ? `\\tilde ${lo}` : mode === 'pc' ? lo : L0);
       const Gs = mode === 'eff' ? '\\tilde G' : mode === 'pc' ? 'g' : 'G', Ds = mode === 'eff' ? '\\tilde D' : mode === 'pc' ? 'd' : 'D';
@@ -443,6 +443,67 @@ const deriv = (arr, i, h) => (arr[i + 1] - arr[i - 1]) / (2 * h);
       n++;
     }
   console.log(`RBC с государством: ${n} конфигураций`);
+}
+
+// ─────────────── RBC с центральным банком (только лог-линейный solver) ───────────────
+// 1) нелинейные уравнения динамики выполняются в стационаре; 2) лог-линейная система — на пути откликов; 3) таблица стационара.
+{
+  let n = 0;
+  const SH = { tfp: 1, k: -10, beta: 0.002, theta: 0.4, chi: 0.5, delta: 0.005, mu: 0.01, v: 0.0025, piT: 0.0025 };
+  for (const rule of ['money', 'taylor']) for (const sigma of [1, 2]) for (const phiY of rule === 'taylor' ? [0, 0.5] : [0])
+    for (const shockTarget of Object.keys(SH)) for (const shockPersistence of ['temporary', 'permanent']) {
+      if ((shockTarget === 'mu' && rule !== 'money') || (['v', 'piT'].includes(shockTarget) && rule !== 'taylor')) continue;
+      if (['tfp', 'k', 'v'].includes(shockTarget) && shockPersistence === 'permanent') continue;
+      if (shockTarget === 'piT' && shockPersistence === 'temporary') continue;
+      const where = `RBC+ЦБ ${rule} σ=${sigma} φ_y=${phiY} ${shockTarget} ${shockPersistence}`;
+      const st = { ...rbc.defaults, cb: true, utility: 'money', rule, sigma, phiY, shockTarget, shockSize: SH[shockTarget], shockPersistence, tHat: 3, horizon: 40 };
+      const res = rbc.solve(st);
+      assert.ok(res.ok, where + res.errors);
+      const S = res.ss0, I = res.irf, perm = shockPersistence === 'permanent';
+      const P = { '\\alpha': st.alpha, '\\beta': st.beta, '\\delta': st.delta, '\\theta': st.theta, '\\chi': st.chi, '\\rho_a': st.rho, '\\sigma': sigma, b: st.b,
+        '\\phi_\\pi': st.phiPi, '\\phi_y': phiY, '\\rho_\\mu': st.rhoMu, '\\rho_v': st.rhoV, 'r^*': S.r, 'N^*': S.N, 'Y^*': S.y, 'C^*': S.c, 'I^*': S.i,
+        '\\pi^*': S.pi, '\\mu^*': S.mu, 'i^*': S.iN, 'm^*': S.m, 'w^*': S.w, 'K^*': S.k, 'A^*': 1 };
+      // 1) стационар в нелинейных уравнениях динамики
+      {
+        const V = { ...P, r_t: S.r, 'r_{t+1}': S.r, N_t: S.N, A_t: 1, 'A_{t+1}': 1, '\\beta_t': st.beta, '\\theta_t': st.theta, '\\chi_t': st.chi, '\\delta_t': st.delta,
+          '\\delta_{t+1}': st.delta, C_t: S.c, 'C_{t+1}': S.c, K_t: S.k, 'K_{t+1}': S.k, Y_t: S.y, I_t: S.i, w_t: S.w,
+          m_t: S.m, 'm_{t-1}': S.m, 'm_{t+1}': S.m, '\\pi_t': S.pi, '\\pi_{t+1}': S.pi, '\\mu_t': S.mu, '\\mu_{t-1}': S.mu, i_t: S.iN, v_t: 0, 'v_{t-1}': 0 };
+        for (const r of rbc.formulas(st).system) {
+          check(r.tex, V, { abs: 1e-9, rel: 1e-9 }, `${where}, стационар в «${r.label}»`);
+          check(r.num, V, { abs: 2e-4, rel: 2e-4 }, `${where}, стационар в «${r.label}» (числа)`);
+        }
+      }
+      // 2) лог-линейная система на пути откликов
+      {
+        const [sys] = rbc.systemBlocks(st), F = res.cbFin, isPar = ['beta', 'theta', 'chi', 'delta'].includes(shockTarget);
+        const g = (v, i) => I[v][i] / 100;
+        for (const i of [3, 4, 10, 25]) {
+          const V = { ...P, '\\Delta r_t': g('r', i), '\\Delta r_{t+1}': g('r', i + 1), '\\hat N_t': g('N', i), '\\hat A_t': g('A', i), '\\hat A_{t+1}': g('A', i + 1),
+            '\\hat C_t': g('c', i), '\\hat C_{t+1}': g('c', i + 1), '\\hat K_t': g('k', i), '\\hat K_{t+1}': g('k', i + 1), '\\hat Y_t': g('y', i), '\\hat I_t': g('i', i),
+            '\\hat w_t': g('w', i), '\\hat m_t': g('m', i), '\\hat m_{t-1}': g('m', i - 1), '\\hat m_{t+1}': g('m', i + 1),
+            '\\Delta i_t': g('iN', i), '\\Delta\\pi_t': g('pi', i), '\\Delta\\pi_{t+1}': g('pi', i + 1), '\\Delta\\mu_t': g('mu', i), '\\Delta\\mu_{t-1}': g('mu', i - 1),
+            '\\hat P_t': g('P', i), '\\hat P_{t-1}': g('P', i - 1), '\\hat M_t': g('M', i), v_t: g('v', i), 'v_{t-1}': g('v', i - 1),
+            '\\Delta i^{*\\prime}': F.i, '\\Delta\\pi^{*\\prime}': F.pi, '\\hat Y^{*\\prime}': F.y,
+            '\\Delta\\mu^*_t': perm && shockTarget === 'mu' && i >= 3 ? SH.mu : 0, '\\Delta\\mu^*_{t-1}': perm && shockTarget === 'mu' && i > 3 ? SH.mu : 0 };
+          if (isPar) { const p = res.levels.par[i], p0 = st[shockTarget]; Object.assign(V, { '\\hat\\beta_t': Math.log(p / p0), '\\hat\\theta_t': Math.log(p / p0), '\\Delta\\chi_t': p - p0, '\\Delta\\delta_t': p - p0 }); }
+          // в момент шока правило получает импульс ε_μ или ε_v, который в уравнениях не выписан (как у технологии)
+          const impulse = i === 3 && !perm && { mu: 'Денежное правило', v: 'Шок правила' }[shockTarget];
+          for (const r of sys.groups[0].rows) {
+            if (r.def || r.label === impulse) continue;
+            check(r.tex, V, { abs: 1e-10, rel: 1e-10 }, `${where}, лог-лин. «${r.label}», t=${i}`, true);
+            check(r.num, V, { abs: 2e-4, rel: 2e-4, floor: 1e-1 }, `${where}, лог-лин. «${r.label}» (числа), t=${i}`, true);
+          }
+        }
+      }
+      // 3) таблица стационара
+      for (const r of rbc.steadyTable(st, res)) {
+        const VS = { ...P, [`\\dfrac{K^*}{N^*}`]: S.kap, [`\\dfrac{C^*}{N^*}`]: S.cN };
+        if (r.tex) check(r.eq ? r.tex : `${r.sym}=${r.tex}`, VS, { abs: 1e-9, rel: 1e-9 }, `${where}, таблица стационара (${r.name})`);
+        check(`${r.sym}=${r.value}`, VS, { abs: 1e-12, rel: 1e-12 }, `${where}, таблица стационара: значение (${r.name})`);
+      }
+      n++;
+    }
+  console.log(`RBC с центральным банком: ${n} конфигураций`);
 }
 
 console.log(`Проверено равенств: ${checked}. Формулы на сайте совпадают с решателями.`);
